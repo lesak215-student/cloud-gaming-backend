@@ -1,5 +1,6 @@
 package app.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -9,8 +10,6 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
-
-import java.util.Objects;
 
 @Entity
 @Table(name = "users")
@@ -31,13 +30,27 @@ public class User {
     @Column(name = "subscription_tier", nullable = false)
     private SubscriptionTier subscriptionTier;
 
+    @JsonIgnore
+    @Column(name = "password_hash", nullable = false)
+    private String passwordHash;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private Role role;
+
     public User() {}
 
     public User(Long id, String name, String email, SubscriptionTier subscriptionTier) {
+        this(id, name, email, subscriptionTier, "", Role.USER);
+    }
+
+    public User(Long id, String name, String email, SubscriptionTier subscriptionTier, String passwordHash, Role role) {
         this.id = id;
         this.name = name;
         this.email = email;
         this.subscriptionTier = subscriptionTier;
+        this.passwordHash = passwordHash;
+        this.role = role != null ? role : Role.USER;
     }
 
     public Long getId() {
@@ -72,6 +85,26 @@ public class User {
         this.subscriptionTier = subscriptionTier;
     }
 
+    public String getPasswordHash() {
+        return passwordHash;
+    }
+
+    public void setPasswordHash(String passwordHash) {
+        this.passwordHash = passwordHash;
+    }
+
+    public Role getRole() {
+        return role;
+    }
+
+    public void setRole(Role role) {
+        this.role = role;
+    }
+
+    public boolean isAdmin() {
+        return role == Role.ADMIN;
+    }
+
     public int getMaxConcurrentSessions() {
         return subscriptionTier == SubscriptionTier.PREMIUM ? 3 : 1;
     }
@@ -88,7 +121,23 @@ public class User {
     }
 
     public User withDetails(String newName, String newEmail) {
-        return new User(this.id, newName, newEmail, this.subscriptionTier);
+        return new User(this.id, newName, newEmail, this.subscriptionTier, this.passwordHash, this.role);
+    }
+
+    public User withDetails(String newName, String newEmail, SubscriptionTier newTier) {
+        return new User(this.id, newName, newEmail, newTier, this.passwordHash, this.role);
+    }
+
+    public User withRole(Role newRole) {
+        return new User(this.id, this.name, this.email, this.subscriptionTier, this.passwordHash, newRole);
+    }
+
+    public User withSubscriptionTier(SubscriptionTier newTier) {
+        return new User(this.id, this.name, this.email, newTier, this.passwordHash, this.role);
+    }
+
+    public User withPasswordHash(String newPasswordHash) {
+        return new User(this.id, this.name, this.email, this.subscriptionTier, newPasswordHash, this.role);
     }
 
     @Override
