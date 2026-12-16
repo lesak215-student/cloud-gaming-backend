@@ -31,10 +31,6 @@ public class GameService {
 
     public Game create(UserPrincipal actor, String title, String genre, SubscriptionTier requiredTier, int maxSlots) {
         requireAdmin(actor, "Only administrators can add games to the catalog");
-        return create(title, genre, requiredTier, maxSlots);
-    }
-
-    public Game create(String title, String genre, SubscriptionTier requiredTier, int maxSlots) {
         validateGameData(title, genre, requiredTier, maxSlots);
         String trimmedTitle = title.trim();
         if (gameRepository.findByTitle(trimmedTitle).isPresent()) {
@@ -46,10 +42,6 @@ public class GameService {
 
     public Game update(UserPrincipal actor, Long id, String title, String genre, SubscriptionTier requiredTier, int maxSlots) {
         requireAdmin(actor, "Only administrators can update games");
-        return update(id, title, genre, requiredTier, maxSlots);
-    }
-
-    public Game update(Long id, String title, String genre, SubscriptionTier requiredTier, int maxSlots) {
         if (id == null || id <= 0) {
             throw new ValidationException("Game id must be a positive integer");
         }
@@ -94,10 +86,6 @@ public class GameService {
 
     public void delete(UserPrincipal actor, Long id) {
         requireAdmin(actor, "Only administrators can delete games");
-        delete(id);
-    }
-
-    public void delete(Long id) {
         if (id == null || id <= 0) {
             throw new ValidationException("Game id must be a positive integer");
         }
@@ -113,11 +101,6 @@ public class GameService {
     @Transactional
     public Game scheduleMaintenance(UserPrincipal actor, Long id, int newMaxSlots, String reason) {
         requireAdmin(actor, "Only administrators can schedule game maintenance");
-        return scheduleMaintenance(id, newMaxSlots, reason);
-    }
-
-    @Transactional
-    public Game scheduleMaintenance(Long id, int newMaxSlots, String reason) {
         if (id == null || id <= 0) {
             throw new ValidationException("Game id must be a positive integer");
         }

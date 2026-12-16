@@ -40,11 +40,7 @@ public class GamingSessionService {
         if (!actor.isAdmin() && !actor.getId().equals(targetUserId)) {
             throw new ForbiddenException("You can only start gaming sessions for your own account");
         }
-        return start(targetUserId, gameId, resolution);
-    }
-
-    public GamingSession start(Long userId, Long gameId, Integer resolution) {
-        if (userId == null || userId <= 0) {
+        if (targetUserId == null || targetUserId <= 0) {
             throw new ValidationException("User id must be a positive integer");
         }
         if (gameId == null || gameId <= 0) {
@@ -54,8 +50,8 @@ public class GamingSessionService {
             throw new ValidationException("Resolution must be a positive integer");
         }
 
-        User user = userRepository.findByIdForUpdate(userId)
-                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + userId));
+        User user = userRepository.findByIdForUpdate(targetUserId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + targetUserId));
         Game game = gameRepository.findByIdForUpdate(gameId)
                 .orElseThrow(() -> new ResourceNotFoundException("Game not found with id: " + gameId));
 
@@ -68,7 +64,7 @@ public class GamingSessionService {
             throw new BusinessRuleException("User subscription tier " + user.getSubscriptionTier() + " does not allow playing game with required tier " + game.getRequiredTier());
         }
 
-        long activeUserSessions = sessionRepository.countActiveOrPausedSessionsByUserId(userId);
+        long activeUserSessions = sessionRepository.countActiveOrPausedSessionsByUserId(targetUserId);
         if (activeUserSessions >= user.getMaxConcurrentSessions()) {
             throw new BusinessRuleException("User has reached maximum concurrent sessions limit: " + user.getMaxConcurrentSessions());
         }
@@ -88,30 +84,15 @@ public class GamingSessionService {
         return pauseLocked(session);
     }
 
-    public GamingSession pause(Long id) {
-        GamingSession session = lockSession(id);
-        return pauseLocked(session);
-    }
-
     public GamingSession resume(UserPrincipal actor, Long id) {
         requireAuthenticated(actor);
         GamingSession session = lockAndAuthorize(actor, id, "You do not have permission to resume another user's session");
         return resumeLocked(session);
     }
 
-    public GamingSession resume(Long id) {
-        GamingSession session = lockSession(id);
-        return resumeLocked(session);
-    }
-
     public GamingSession terminate(UserPrincipal actor, Long id) {
         requireAuthenticated(actor);
         GamingSession session = lockAndAuthorize(actor, id, "You do not have permission to terminate another user's session");
-        return terminateLocked(session);
-    }
-
-    public GamingSession terminate(Long id) {
-        GamingSession session = lockSession(id);
         return terminateLocked(session);
     }
 
@@ -122,29 +103,14 @@ public class GamingSessionService {
         return updateLocked(session, newResolution, notes);
     }
 
-    public GamingSession update(Long id, Integer newResolution) {
-        return update(id, newResolution, null);
-    }
-
-    public GamingSession update(Long id, Integer newResolution, String notes) {
-        validateUpdateParams(newResolution, notes);
-        GamingSession session = lockSession(id);
-        return updateLocked(session, newResolution, notes);
-    }
-
     @Transactional(readOnly = true)
     public GamingSession getById(UserPrincipal actor, Long id) {
         requireAuthenticated(actor);
-        GamingSession session = getById(id);
+        validatePositiveId(id);
+        GamingSession session = sessionRepository.findByIdWithDetails(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Session not found with id: " + id));
         requireSessionAccess(actor, session, "You do not have permission to view another user's session");
         return session;
-    }
-
-    @Transactional(readOnly = true)
-    public GamingSession getById(Long id) {
-        validatePositiveId(id);
-        return sessionRepository.findByIdWithDetails(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Session not found with id: " + id));
     }
 
     @Transactional(readOnly = true)
@@ -163,11 +129,6 @@ public class GamingSessionService {
     }
 
     @Transactional(readOnly = true)
-    public List<GamingSession> getAll(Long userIdFilter, Long gameIdFilter, SessionStatus statusFilter) {
-        return sessionRepository.findAll(userIdFilter, gameIdFilter, statusFilter);
-    }
-
-    @Transactional(readOnly = true)
     public List<GamingSession> getAllDetailed(UserPrincipal actor) {
         requireAuthenticated(actor);
         if (actor.isAdmin()) {
@@ -176,19 +137,9 @@ public class GamingSessionService {
         return sessionRepository.findByUserId(actor.getId());
     }
 
-    @Transactional(readOnly = true)
-    public List<GamingSession> getAllDetailed() {
-        return sessionRepository.findAllDetailed();
-    }
-
     public void delete(UserPrincipal actor, Long id) {
         requireAuthenticated(actor);
         GamingSession session = lockAndAuthorize(actor, id, "You do not have permission to delete another user's session");
-        deleteLocked(session);
-    }
-
-    public void delete(Long id) {
-        GamingSession session = lockSession(id);
         deleteLocked(session);
     }
 

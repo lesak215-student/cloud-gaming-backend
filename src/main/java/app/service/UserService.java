@@ -10,8 +10,6 @@ import app.model.User;
 import app.repository.GamingSessionRepository;
 import app.repository.UserRepository;
 import app.security.UserPrincipal;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,17 +25,12 @@ public class UserService {
     private final GamingSessionRepository sessionRepository;
     private final PasswordEncoder passwordEncoder;
 
-    @Autowired
     public UserService(UserRepository userRepository,
                        GamingSessionRepository sessionRepository,
                        PasswordEncoder passwordEncoder) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.passwordEncoder = passwordEncoder;
-    }
-
-    public UserService(UserRepository userRepository, GamingSessionRepository sessionRepository) {
-        this(userRepository, sessionRepository, new BCryptPasswordEncoder());
     }
 
     public User create(UserPrincipal actor,
@@ -61,16 +54,6 @@ public class UserService {
         return userRepository.save(user);
     }
 
-    public User create(String name, String email, SubscriptionTier tier) {
-        validateUserData(name, email, tier);
-        String normalizedEmail = normalizeEmail(email);
-        if (userRepository.findByEmailIgnoreCase(normalizedEmail).isPresent()) {
-            throw new BusinessRuleException("User with email already exists: " + normalizedEmail);
-        }
-        User user = new User(null, name.trim(), normalizedEmail, tier, "", Role.USER);
-        return userRepository.save(user);
-    }
-
     public User updateProfile(UserPrincipal actor, Long id, String name, String email) {
         validatePositiveId(id);
         requireSelfOrAdmin(actor, id, "You do not have permission to update another user's profile");
@@ -89,12 +72,19 @@ public class UserService {
     public User update(UserPrincipal actor, Long id, String name, String email, SubscriptionTier tier) {
         validatePositiveId(id);
         requireAdmin(actor, "Only administrators can update full user details including subscription tier");
-        return updateInternal(id, name, email, tier);
-    }
+        User existing = userRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
+        validateUserData(name, email, tier);
 
-    public User update(Long id, String name, String email, SubscriptionTier tier) {
-        validatePositiveId(id);
-        return updateInternal(id, name, email, tier);
+        String normalizedEmail = normalizeEmail(email);
+        ensureEmailUniqueForUpdate(id, normalizedEmail);
+
+        if (sessionRepository.hasActiveOrPausedSessionForUser(id) && tier != existing.getSubscriptionTier()) {
+            throw new BusinessRuleException("Cannot change subscription tier while user has an active or paused session");
+        }
+
+        User updated = existing.withDetails(name.trim(), normalizedEmail, tier);
+        return userRepository.save(updated);
     }
 
     public User updateSubscriptionTier(UserPrincipal actor, Long id, SubscriptionTier tier) {
@@ -154,51 +144,15 @@ public class UserService {
     }
 
     @Transactional(readOnly = true)
-    public User getById(Long id) {
-        validatePositiveId(id);
-        return userRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
-    }
-
-    @Transactional(readOnly = true)
     public List<User> getAll(UserPrincipal actor, SubscriptionTier tierFilter, Role roleFilter) {
         requireAdmin(actor, "Only administrators can list all users");
         return userRepository.findAllWithFilters(tierFilter, roleFilter);
     }
 
-    @Transactional(readOnly = true)
-    public List<User> getAll(SubscriptionTier tierFilter) {
-        return userRepository.findAll(tierFilter);
-    }
-
     public void delete(UserPrincipal actor, Long id) {
         validatePositiveId(id);
         requireSelfOrAdmin(actor, id, "You do not have permission to delete another user");
-        deleteInternal(id);
-    }
 
-    public void delete(Long id) {
-        validatePositiveId(id);
-        deleteInternal(id);
-    }
-
-    private User updateInternal(Long id, String name, String email, SubscriptionTier tier) {
-        User existing = userRepository.findByIdForUpdate(id)
-                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
-        validateUserData(name, email, tier);
-
-        String normalizedEmail = normalizeEmail(email);
-        ensureEmailUniqueForUpdate(id, normalizedEmail);
-
-        if (sessionRepository.hasActiveOrPausedSessionForUser(id) && tier != existing.getSubscriptionTier()) {
-            throw new BusinessRuleException("Cannot change subscription tier while user has an active or paused session");
-        }
-
-        User updated = existing.withDetails(name.trim(), normalizedEmail, tier);
-        return userRepository.save(updated);
-    }
-
-    private void deleteInternal(Long id) {
         User snapshot = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
 
