@@ -1,15 +1,24 @@
 package app.controller;
 
 import app.dto.CreateUserRequest;
+import app.dto.UpdateRoleRequest;
+import app.dto.UpdateSubscriptionRequest;
 import app.dto.UpdateUserRequest;
+import app.dto.UserResponse;
+import app.exception.ForbiddenException;
+import app.model.Role;
 import app.model.SubscriptionTier;
 import app.model.User;
+import app.security.UserPrincipal;
 import app.service.UserService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -31,29 +40,72 @@ public class UserController {
     }
 
     @PostMapping
-    public ResponseEntity<User> create(@Valid @RequestBody CreateUserRequest request) {
-        User user = userService.create(request.name, request.email, request.subscriptionTier);
-        return ResponseEntity.status(HttpStatus.CREATED).body(user);
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<UserResponse> create(@AuthenticationPrincipal UserPrincipal principal,
+                                               @Valid @RequestBody CreateUserRequest request) {
+        Role role = request.role != null ? request.role : Role.USER;
+        User user = userService.create(
+                principal,
+                request.name,
+                request.email,
+                request.password,
+                request.subscriptionTier,
+                role
+        );
+        return ResponseEntity.status(HttpStatus.CREATED).body(UserResponse.from(user));
     }
 
     @GetMapping
-    public List<User> getAll(@RequestParam(required = false) SubscriptionTier tier) {
-        return userService.getAll(tier);
+    @PreAuthorize("hasRole('ADMIN')")
+    public List<UserResponse> getAll(@AuthenticationPrincipal UserPrincipal principal,
+                                     @RequestParam(required = false) SubscriptionTier tier,
+                                     @RequestParam(required = false) Role role) {
+        return userService.getAll(principal, tier, role).stream()
+                .map(UserResponse::from)
+                .toList();
     }
 
     @GetMapping("/{id}")
-    public User getById(@PathVariable Long id) {
-        return userService.getById(id);
+    public UserResponse getById(@AuthenticationPrincipal UserPrincipal principal,
+                                @PathVariable Long id) {
+        return UserResponse.from(userService.getById(principal, id));
     }
 
     @PutMapping("/{id}")
-    public User update(@PathVariable Long id, @Valid @RequestBody UpdateUserRequest request) {
-        return userService.update(id, request.name, request.email, request.subscriptionTier);
+    public UserResponse update(@AuthenticationPrincipal UserPrincipal principal,
+                               @PathVariable Long id,
+                               @Valid @RequestBody UpdateUserRequest request) {
+        if (request.subscriptionTier != null) {
+            if (principal == null || !principal.isAdmin()) {
+                throw new ForbiddenException("Only administrators can change subscription tier");
+            }
+            return UserResponse.from(
+                    userService.update(principal, id, request.name, request.email, request.subscriptionTier)
+            );
+        }
+        return UserResponse.from(userService.updateProfile(principal, id, request.name, request.email));
+    }
+
+    @PatchMapping("/{id}/subscription")
+    @PreAuthorize("hasRole('ADMIN')")
+    public UserResponse updateSubscription(@AuthenticationPrincipal UserPrincipal principal,
+                                           @PathVariable Long id,
+                                           @Valid @RequestBody UpdateSubscriptionRequest request) {
+        return UserResponse.from(userService.updateSubscriptionTier(principal, id, request.subscriptionTier));
+    }
+
+    @PatchMapping("/{id}/role")
+    @PreAuthorize("hasRole('ADMIN')")
+    public UserResponse updateRole(@AuthenticationPrincipal UserPrincipal principal,
+                                   @PathVariable Long id,
+                                   @Valid @RequestBody UpdateRoleRequest request) {
+        return UserResponse.from(userService.updateRole(principal, id, request.role));
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable Long id) {
-        userService.delete(id);
+    public ResponseEntity<Void> delete(@AuthenticationPrincipal UserPrincipal principal,
+                                       @PathVariable Long id) {
+        userService.delete(principal, id);
         return ResponseEntity.noContent().build();
     }
 }

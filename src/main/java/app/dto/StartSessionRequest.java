@@ -4,7 +4,6 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 
 public class StartSessionRequest {
-    @NotNull(message = "User id is required")
     @Positive(message = "User id must be a positive integer")
     public Long userId;
 
