@@ -2,7 +2,9 @@ package app.repository;
 
 import app.model.GamingSession;
 import app.model.SessionStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -17,6 +19,15 @@ public interface GamingSessionRepository extends JpaRepository<GamingSession, Lo
     @Query("SELECT s FROM GamingSession s JOIN FETCH s.user JOIN FETCH s.game WHERE s.id = :id")
     Optional<GamingSession> findByIdWithDetails(@Param("id") Long id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM GamingSession s WHERE s.id = :id")
+    Optional<GamingSession> findByIdForUpdate(@Param("id") Long id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM GamingSession s WHERE s.game.id = :gameId AND " +
+           "s.status IN (app.model.SessionStatus.ACTIVE, app.model.SessionStatus.PAUSED)")
+    List<GamingSession> findActiveOrPausedByGameIdForUpdate(@Param("gameId") Long gameId);
+
     @Query("SELECT s FROM GamingSession s JOIN FETCH s.user JOIN FETCH s.game WHERE " +
            "(:userId IS NULL OR s.user.id = :userId) AND " +
            "(:gameId IS NULL OR s.game.id = :gameId) AND " +
@@ -27,6 +38,8 @@ public interface GamingSessionRepository extends JpaRepository<GamingSession, Lo
 
     @Query("SELECT s FROM GamingSession s JOIN FETCH s.user JOIN FETCH s.game")
     List<GamingSession> findAllDetailed();
+
+    long countByStatus(SessionStatus status);
 
     @Query("SELECT COUNT(s) FROM GamingSession s WHERE s.user.id = :userId AND " +
            "s.status IN (app.model.SessionStatus.ACTIVE, app.model.SessionStatus.PAUSED)")

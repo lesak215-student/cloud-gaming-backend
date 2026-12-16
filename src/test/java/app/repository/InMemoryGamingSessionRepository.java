@@ -29,9 +29,22 @@ public class InMemoryGamingSessionRepository {
                         storage.put(session.getId(), session);
                         yield session;
                     }
-                    case "findById", "findByIdWithDetails" -> {
+                    case "findById", "findByIdWithDetails", "findByIdForUpdate" -> {
                         Long id = (Long) args[0];
                         yield Optional.ofNullable(storage.get(id));
+                    }
+                    case "findActiveOrPausedByGameIdForUpdate" -> {
+                        Long gameId = (Long) args[0];
+                        yield storage.values().stream()
+                                .filter(s -> s.getGameId() != null && s.getGameId().equals(gameId)
+                                        && (s.getStatus() == SessionStatus.ACTIVE || s.getStatus() == SessionStatus.PAUSED))
+                                .toList();
+                    }
+                    case "countByStatus" -> {
+                        SessionStatus status = (SessionStatus) args[0];
+                        yield storage.values().stream()
+                                .filter(s -> s.getStatus() == status)
+                                .count();
                     }
                     case "findAll" -> {
                         if (args != null && args.length == 3) {

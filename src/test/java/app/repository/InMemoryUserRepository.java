@@ -1,5 +1,6 @@
 package app.repository;
 
+import app.model.Role;
 import app.model.SubscriptionTier;
 import app.model.User;
 
@@ -32,16 +33,41 @@ public class InMemoryUserRepository {
                         Long id = (Long) args[0];
                         yield Optional.ofNullable(storage.get(id));
                     }
-                    case "findByEmail" -> {
+                    case "findByEmail", "findByEmailIgnoreCase" -> {
                         String email = (String) args[0];
                         yield storage.values().stream()
-                                .filter(u -> u.getEmail() != null && u.getEmail().equalsIgnoreCase(email.trim()))
+                                .filter(u -> u.getEmail() != null && email != null && u.getEmail().equalsIgnoreCase(email.trim()))
                                 .findFirst();
+                    }
+                    case "existsByEmailIgnoreCase" -> {
+                        String email = (String) args[0];
+                        yield storage.values().stream()
+                                .anyMatch(u -> u.getEmail() != null && email != null && u.getEmail().equalsIgnoreCase(email.trim()));
+                    }
+                    case "countByRole" -> {
+                        Role role = (Role) args[0];
+                        yield storage.values().stream()
+                                .filter(u -> u.getRole() == role)
+                                .count();
+                    }
+                    case "findAllByRoleForUpdate" -> {
+                        Role role = (Role) args[0];
+                        yield storage.values().stream()
+                                .filter(u -> u.getRole() == role)
+                                .toList();
                     }
                     case "findAllBySubscriptionTier" -> {
                         SubscriptionTier tier = (SubscriptionTier) args[0];
                         yield storage.values().stream()
                                 .filter(u -> u.getSubscriptionTier() == tier)
+                                .toList();
+                    }
+                    case "findAllWithFilters" -> {
+                        SubscriptionTier tierFilter = (SubscriptionTier) args[0];
+                        Role roleFilter = (Role) args[1];
+                        yield storage.values().stream()
+                                .filter(u -> (tierFilter == null || u.getSubscriptionTier() == tierFilter)
+                                        && (roleFilter == null || u.getRole() == roleFilter))
                                 .toList();
                     }
                     case "findAll" -> {
