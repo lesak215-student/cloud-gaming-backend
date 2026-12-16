@@ -29,7 +29,7 @@ public interface UserRepository extends JpaRepository<User, Long> {
     Optional<User> findByIdForUpdate(@Param("id") Long id);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT u FROM User u WHERE u.role = :role")
+    @Query("SELECT u FROM User u WHERE u.role = :role ORDER BY u.id ASC")
     List<User> findAllByRoleForUpdate(@Param("role") Role role);
 
     List<User> findAllBySubscriptionTier(SubscriptionTier subscriptionTier);

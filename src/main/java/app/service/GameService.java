@@ -1,13 +1,16 @@
 package app.service;
 
 import app.exception.BusinessRuleException;
+import app.exception.ForbiddenException;
 import app.exception.ResourceNotFoundException;
 import app.exception.ValidationException;
 import app.model.Game;
 import app.model.GamingSession;
+import app.model.SessionStatus;
 import app.model.SubscriptionTier;
 import app.repository.GameRepository;
 import app.repository.GamingSessionRepository;
+import app.security.UserPrincipal;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +29,11 @@ public class GameService {
         this.sessionRepository = sessionRepository;
     }
 
+    public Game create(UserPrincipal actor, String title, String genre, SubscriptionTier requiredTier, int maxSlots) {
+        requireAdmin(actor, "Only administrators can add games to the catalog");
+        return create(title, genre, requiredTier, maxSlots);
+    }
+
     public Game create(String title, String genre, SubscriptionTier requiredTier, int maxSlots) {
         validateGameData(title, genre, requiredTier, maxSlots);
         String trimmedTitle = title.trim();
@@ -34,6 +42,11 @@ public class GameService {
         }
         Game game = new Game(null, trimmedTitle, genre.trim(), requiredTier, maxSlots);
         return gameRepository.save(game);
+    }
+
+    public Game update(UserPrincipal actor, Long id, String title, String genre, SubscriptionTier requiredTier, int maxSlots) {
+        requireAdmin(actor, "Only administrators can update games");
+        return update(id, title, genre, requiredTier, maxSlots);
     }
 
     public Game update(Long id, String title, String genre, SubscriptionTier requiredTier, int maxSlots) {
@@ -64,6 +77,7 @@ public class GameService {
         return gameRepository.save(updated);
     }
 
+    @Transactional(readOnly = true)
     public Game getById(Long id) {
         if (id == null || id <= 0) {
             throw new ValidationException("Game id must be a positive integer");
@@ -72,9 +86,15 @@ public class GameService {
                 .orElseThrow(() -> new ResourceNotFoundException("Game not found with id: " + id));
     }
 
+    @Transactional(readOnly = true)
     public List<Game> getAll(String genreFilter, SubscriptionTier tierFilter, Boolean hasSlotsFilter) {
         String cleanGenre = (genreFilter != null && !genreFilter.isBlank()) ? genreFilter.trim() : null;
         return gameRepository.findAllWithFilters(cleanGenre, tierFilter, hasSlotsFilter);
+    }
+
+    public void delete(UserPrincipal actor, Long id) {
+        requireAdmin(actor, "Only administrators can delete games");
+        delete(id);
     }
 
     public void delete(Long id) {
@@ -88,6 +108,12 @@ public class GameService {
         }
         sessionRepository.deleteByGameId(id);
         gameRepository.deleteById(id);
+    }
+
+    @Transactional
+    public Game scheduleMaintenance(UserPrincipal actor, Long id, int newMaxSlots, String reason) {
+        requireAdmin(actor, "Only administrators can schedule game maintenance");
+        return scheduleMaintenance(id, newMaxSlots, reason);
     }
 
     @Transactional
@@ -112,14 +138,15 @@ public class GameService {
         Game updatedGame = game.withDetails(game.getTitle(), game.getGenre(), game.getRequiredTier(), newMaxSlots);
         gameRepository.save(updatedGame);
 
-        List<GamingSession> activeSessions = sessionRepository.findByGameId(id).stream()
-                .filter(s -> s.isActive() || s.isPaused())
-                .toList();
+        List<GamingSession> activeSessions = sessionRepository.findActiveOrPausedByGameIdForUpdate(id);
 
         Instant now = Instant.now();
+        String note = "Terminated due to maintenance: " + reason.trim();
         for (GamingSession session : activeSessions) {
-            GamingSession terminated = session.completed(now, "Terminated due to maintenance: " + reason.trim());
-            sessionRepository.save(terminated);
+            session.setStatus(SessionStatus.COMPLETED);
+            session.setEndedAt(now);
+            session.setNotes(note);
+            sessionRepository.save(session);
         }
 
         return updatedGame;
@@ -137,6 +164,12 @@ public class GameService {
         }
         if (maxSlots <= 0) {
             throw new ValidationException("Max slots must be greater than zero");
+        }
+    }
+
+    private void requireAdmin(UserPrincipal actor, String message) {
+        if (actor == null || !actor.isAdmin()) {
+            throw new ForbiddenException(message);
         }
     }
 }
