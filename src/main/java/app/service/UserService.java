@@ -197,8 +197,18 @@ public class UserService {
         if (name == null || name.isBlank()) {
             throw new ValidationException("User name cannot be empty");
         }
-        if (email == null || email.isBlank() || !email.contains("@")) {
+        if (name.trim().length() > AuthService.MAX_NAME_LENGTH) {
+            throw new ValidationException("User name must not exceed " + AuthService.MAX_NAME_LENGTH + " characters");
+        }
+        if (email == null || email.isBlank()) {
             throw new ValidationException("User email must be a valid email address");
+        }
+        String trimmedEmail = email.trim();
+        if (trimmedEmail.length() > AuthService.MAX_EMAIL_LENGTH) {
+            throw new ValidationException("User email must not exceed " + AuthService.MAX_EMAIL_LENGTH + " characters");
+        }
+        if (!AuthService.EMAIL_PATTERN.matcher(trimmedEmail).matches()) {
+            throw new ValidationException("User email must be a valid email address without spaces or colons");
         }
     }
 
@@ -215,6 +225,9 @@ public class UserService {
         }
         if (rawPassword.length() < AuthService.MIN_PASSWORD_LENGTH) {
             throw new ValidationException("Password must be at least " + AuthService.MIN_PASSWORD_LENGTH + " characters long");
+        }
+        if (rawPassword.length() > AuthService.MAX_PASSWORD_LENGTH) {
+            throw new ValidationException("Password must not exceed " + AuthService.MAX_PASSWORD_LENGTH + " characters");
         }
     }
 

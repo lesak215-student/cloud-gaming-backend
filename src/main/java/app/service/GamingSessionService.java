@@ -22,6 +22,8 @@ import java.util.List;
 @Transactional
 public class GamingSessionService {
 
+    public static final int MAX_NOTES_LENGTH = 1000;
+
     private final GamingSessionRepository sessionRepository;
     private final UserRepository userRepository;
     private final GameRepository gameRepository;
@@ -236,6 +238,9 @@ public class GamingSessionService {
         }
         if (newResolution != null && newResolution <= 0) {
             throw new ValidationException("New resolution must be a positive integer");
+        }
+        if (notes != null && notes.length() > MAX_NOTES_LENGTH) {
+            throw new ValidationException("Session notes must not exceed " + MAX_NOTES_LENGTH + " characters");
         }
     }
 

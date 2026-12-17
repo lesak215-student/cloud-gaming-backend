@@ -1,243 +1,302 @@
 #!/usr/bin/env bash
+set -u
 
-BASE="http://localhost:8080"
+BASE="${BASE_URL:-http://localhost:8080}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@cloudgaming.local}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
 TS=$(date +%s)
 
-echo "=========================================================="
-echo "   ПРОВЕРКА API: ОБЛАЧНЫЙ ГЕЙМИНГ (ЛАБОРАТОРНАЯ РАБОТА 3)   "
-echo "=========================================================="
+if [ -z "$ADMIN_PASSWORD" ]; then
+  echo "ERROR: укажите пароль администратора через переменную окружения ADMIN_PASSWORD."
+  echo "Пример запуска приложения и скрипта:"
+  echo "  APP_ADMIN_PASSWORD=AdminPass123! mvn spring-boot:run"
+  echo "  ADMIN_PASSWORD=AdminPass123! bash requests.sh"
+  exit 1
+fi
+
+ALICE_EMAIL="alice_${TS}@example.com"
+ALICE_PASS="AlicePass123!"
+ALICE_NEW_PASS="AliceNewPass456!"
+BOB_EMAIL="bob_${TS}@example.com"
+BOB_PASS="BobPass123!"
+
+echo "================================================================="
+echo "  ПРОВЕРКА API: ОБЛАЧНЫЙ ГЕЙМИНГ (ЛАБОРАТОРНАЯ РАБОТА 4 — RBAC)  "
+echo "================================================================="
 
 echo ""
-echo "=== 1. ПРОВЕРКА PING ==="
+echo "=== 1. ПУБЛИЧНЫЕ ЭНДПОИНТЫ И ОТКАЗ БЕЗ АУТЕНТИФИКАЦИИ (401) ==="
+echo "--- GET /ping (200 OK, публичный) ---"
 curl -s -i "$BASE/ping"
 echo ""
 
+echo "--- GET /games без учетных данных (ожидаем 401 Unauthorized) ---"
+curl -s -i "$BASE/games"
 echo ""
-echo "=== 2. ПОЛЬЗОВАТЕЛИ: СОЗДАНИЕ, ЧТЕНИЕ, ОБНОВЛЕНИЕ, УНИКАЛЬНОСТЬ ==="
-echo "--- Создание Standard пользователя (Alice) ---"
-USER1_RESP=$(curl -s -X POST "$BASE/users" \
+
+echo "--- GET /sessions без учетных данных (ожидаем 401 Unauthorized) ---"
+curl -s -i "$BASE/sessions"
+echo ""
+
+echo "--- GET /users без учетных данных (ожидаем 401 Unauthorized) ---"
+curl -s -i "$BASE/users"
+echo ""
+
+echo "--- GET /admin/stats без учетных данных (ожидаем 401 Unauthorized) ---"
+curl -s -i "$BASE/admin/stats"
+echo ""
+
+echo ""
+echo "=== 2. РЕГИСТРАЦИЯ ПОЛЬЗОВАТЕЛЕЙ, УНИКАЛЬНОСТЬ И ВАЛИДАЦИЯ ==="
+echo "--- Регистрация обычного пользователя Alice (201 Created, BASIC/USER) ---"
+ALICE_RESP=$(curl -s -X POST "$BASE/auth/register" \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"Alice\",\"email\":\"alice_${TS}@example.com\",\"subscriptionTier\":\"BASIC\"}")
-echo "$USER1_RESP"
-USER1_ID=$(echo "$USER1_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  -d "{\"name\":\"Alice\",\"email\":\"${ALICE_EMAIL}\",\"password\":\"${ALICE_PASS}\"}")
+echo "$ALICE_RESP"
+ALICE_ID=$(echo "$ALICE_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 
-echo "--- Создание Premium пользователя (Bob) ---"
-USER2_RESP=$(curl -s -X POST "$BASE/users" \
+echo "--- Регистрация обычного пользователя Bob (201 Created, BASIC/USER) ---"
+BOB_RESP=$(curl -s -X POST "$BASE/auth/register" \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"Bob\",\"email\":\"bob_${TS}@example.com\",\"subscriptionTier\":\"PREMIUM\"}")
-echo "$USER2_RESP"
-USER2_ID=$(echo "$USER2_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  -d "{\"name\":\"Bob\",\"email\":\"${BOB_EMAIL}\",\"password\":\"${BOB_PASS}\"}")
+echo "$BOB_RESP"
+BOB_ID=$(echo "$BOB_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 
-echo "--- Ошибка 409: дубликат email пользователя ---"
-curl -s -i -X POST "$BASE/users" \
+echo "--- 409 Conflict: повторная регистрация email в другом регистре ---"
+curl -s -i -X POST "$BASE/auth/register" \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"Alice Clone\",\"email\":\"alice_${TS}@example.com\",\"subscriptionTier\":\"BASIC\"}"
+  -d "{\"name\":\"Alice Clone\",\"email\":\"ALICE_${TS}@EXAMPLE.COM\",\"password\":\"OtherPass123!\"}"
 echo ""
 
-echo "--- Список всех пользователей ---"
-curl -s "$BASE/users"
-echo ""
-
-echo "--- Фильтрация пользователей по тарифу PREMIUM ---"
-curl -s "$BASE/users?tier=PREMIUM"
-echo ""
-
-echo "--- Обновление пользователя (Alice Smith) ---"
-curl -s -X PUT "$BASE/users/$USER1_ID" \
+echo "--- 400 Bad Request: email с двоеточием (несовместим с HTTP Basic) ---"
+curl -s -i -X POST "$BASE/auth/register" \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"Alice Smith\",\"email\":\"alice_smith_${TS}@example.com\",\"subscriptionTier\":\"BASIC\"}"
+  -d "{\"name\":\"Bad Login\",\"email\":\"bad:user_${TS}@example.com\",\"password\":\"ValidPass123!\"}"
 echo ""
 
+echo "--- 400 Bad Request: слишком короткий пароль (< 6 символов) ---"
+curl -s -i -X POST "$BASE/auth/register" \
+  -H "Content-Type: application/json" \
+  -d "{\"name\":\"Short Pass\",\"email\":\"short_${TS}@example.com\",\"password\":\"123\"}"
 echo ""
-echo "=== 3. ИГРЫ: СОЗДАНИЕ, ЧТЕНИЕ, ОБНОВЛЕНИЕ, УНИКАЛЬНОСТЬ ==="
-echo "--- Создание базовой игры (CS2, 5 слотов) ---"
-GAME1_RESP=$(curl -s -X POST "$BASE/games" \
+
+echo "--- 401 Unauthorized: неверный пароль при входе ---"
+curl -s -i -u "${ALICE_EMAIL}:WrongPassword!" "$BASE/auth/me"
+echo ""
+
+echo "--- 200 OK: проверка профиля текущего пользователя (GET /auth/me) ---"
+curl -s -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/auth/me"
+echo ""
+
+echo "--- 204 No Content: смена пароля Alice (PUT /auth/password) ---"
+curl -s -i -X PUT -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/auth/password" \
+  -H "Content-Type: application/json" \
+  -d "{\"currentPassword\":\"${ALICE_PASS}\",\"newPassword\":\"${ALICE_NEW_PASS}\"}"
+echo ""
+
+echo "--- 401 Unauthorized: старый пароль Alice больше не действует ---"
+curl -s -i -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/auth/me"
+echo ""
+
+echo "--- 200 OK: вход с новым паролем Alice ---"
+curl -s -u "${ALICE_EMAIL}:${ALICE_NEW_PASS}" "$BASE/auth/me"
+echo ""
+ALICE_PASS="$ALICE_NEW_PASS"
+
+echo ""
+echo "=== 3. РОЛЕВОЙ ДОСТУП К КАТАЛОГУ ИГР (ADMIN vs USER) ==="
+echo "--- 403 Forbidden: обычный пользователь Alice пытается создать игру ---"
+curl -s -i -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/games" \
+  -H "Content-Type: application/json" \
+  -d "{\"title\":\"UnauthorizedGame_${TS}\",\"genre\":\"RPG\",\"requiredTier\":\"BASIC\",\"maxSlots\":5}"
+echo ""
+
+echo "--- 201 Created: ADMIN создаёт базовую игру (CS2, 5 слотов) ---"
+GAME1_RESP=$(curl -s -X POST -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/games" \
   -H "Content-Type: application/json" \
   -d "{\"title\":\"CS2_${TS}\",\"genre\":\"Shooter\",\"requiredTier\":\"BASIC\",\"maxSlots\":5}")
 echo "$GAME1_RESP"
 GAME1_ID=$(echo "$GAME1_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 
-echo "--- Создание премиум игры (Cyberpunk 2077, 2 слота) ---"
-GAME2_RESP=$(curl -s -X POST "$BASE/games" \
+echo "--- 201 Created: ADMIN создаёт премиум-игру (Cyberpunk, 2 слота) ---"
+GAME2_RESP=$(curl -s -X POST -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/games" \
   -H "Content-Type: application/json" \
   -d "{\"title\":\"Cyberpunk_${TS}\",\"genre\":\"RPG\",\"requiredTier\":\"PREMIUM\",\"maxSlots\":2}")
 echo "$GAME2_RESP"
 GAME2_ID=$(echo "$GAME2_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 
-echo "--- Ошибка 409: дубликат названия игры ---"
-curl -s -i -X POST "$BASE/games" \
+echo "--- 200 OK: обычный пользователь Alice читает каталог игр ---"
+curl -s -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/games?hasSlots=true"
+echo ""
+
+echo "--- 403 Forbidden: обычный пользователь Alice пытается изменить игру ---"
+curl -s -i -X PUT -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/games/$GAME1_ID" \
   -H "Content-Type: application/json" \
-  -d "{\"title\":\"CS2_${TS}\",\"genre\":\"FPS\",\"requiredTier\":\"BASIC\",\"maxSlots\":10}"
+  -d "{\"title\":\"Hacked_${TS}\",\"genre\":\"Shooter\",\"requiredTier\":\"BASIC\",\"maxSlots\":99}"
 echo ""
 
-echo "--- Список всех игр ---"
-curl -s "$BASE/games"
-echo ""
-
-echo "--- Фильтрация игр по жанру и тарифу ---"
-curl -s "$BASE/games?genre=RPG&tier=PREMIUM"
+echo "--- Проверка неизменности: слоты и название игры не изменились ---"
+curl -s -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/games/$GAME1_ID"
 echo ""
 
 echo ""
-echo "=== 4. СЕССИИ: СОЗДАНИЕ СО СВЯЗЯМИ И ЗАМЕТКАМИ (МИГРАЦИЯ V2) ==="
-echo "--- Запуск сессии Alice в базовую игру CS2 (1080p) ---"
-SESSION1_RESP=$(curl -s -X POST "$BASE/sessions" \
+echo "=== 4. УПРАВЛЕНИЕ ПОЛЬЗОВАТЕЛЯМИ, ПРОФИЛЯМИ И ТАРИФАМИ ==="
+echo "--- 403 Forbidden: Alice пытается посмотреть список всех пользователей ---"
+curl -s -i -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/users"
+echo ""
+
+echo "--- 403 Forbidden: Alice пытается просмотреть профиль Bob ---"
+curl -s -i -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/users/$BOB_ID"
+echo ""
+
+echo "--- 403 Forbidden: Alice пытается повысить себе тариф до PREMIUM ---"
+curl -s -i -X PUT -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/users/$ALICE_ID" \
   -H "Content-Type: application/json" \
-  -d "{\"userId\":$USER1_ID,\"gameId\":$GAME1_ID,\"resolution\":1080}")
-echo "$SESSION1_RESP"
-SESSION1_ID=$(echo "$SESSION1_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  -d "{\"name\":\"Alice\",\"email\":\"${ALICE_EMAIL}\",\"subscriptionTier\":\"PREMIUM\"}"
+echo ""
 
-echo "--- Запуск сессии Bob в премиум игру Cyberpunk (2160p) ---"
-SESSION2_RESP=$(curl -s -X POST "$BASE/sessions" \
+echo "--- Проверка неизменности: тариф Alice остался BASIC ---"
+curl -s -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/users/$ALICE_ID"
+echo ""
+
+echo "--- 200 OK: Alice обновляет только имя своего профиля ---"
+curl -s -X PUT -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/users/$ALICE_ID" \
   -H "Content-Type: application/json" \
-  -d "{\"userId\":$USER2_ID,\"gameId\":$GAME2_ID,\"resolution\":2160}")
-echo "$SESSION2_RESP"
-SESSION2_ID=$(echo "$SESSION2_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
-
-echo "--- Получение сессии по ID (проверка связей со связанными сущностями) ---"
-curl -s "$BASE/sessions/$SESSION1_ID"
+  -d "{\"name\":\"Alice Smith\",\"email\":\"${ALICE_EMAIL}\"}"
 echo ""
 
-echo ""
-echo "=== 5. ЖИЗНЕННЫЙ ЦИКЛ СЕССИЙ (PAUSE, RESUME, UPDATE NOTES, TERMINATE) ==="
-echo "--- Приостановка сессии (POST /sessions/{id}/pause) ---"
-curl -s -X POST "$BASE/sessions/$SESSION1_ID/pause"
-echo ""
-
-echo "--- Возобновление сессии (POST /sessions/{id}/resume) ---"
-curl -s -X POST "$BASE/sessions/$SESSION1_ID/resume"
-echo ""
-
-echo "--- Обновление разрешения и заметок (PUT /sessions/{id}) ---"
-curl -s -X PUT "$BASE/sessions/$SESSION1_ID" \
+echo "--- 200 OK: ADMIN повышает тариф Bob до PREMIUM (PATCH /users/{id}/subscription) ---"
+curl -s -X PATCH -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/users/$BOB_ID/subscription" \
   -H "Content-Type: application/json" \
-  -d '{"resolution":720,"notes":"Lowered resolution due to high latency"}'
+  -d '{"subscriptionTier":"PREMIUM"}'
 echo ""
 
-echo "--- Завершение сессии (POST /sessions/{id}/terminate) ---"
-curl -s -X POST "$BASE/sessions/$SESSION1_ID/terminate"
-echo ""
-
-echo ""
-echo "=== 6. ТРЕБОВАНИЕ 3: АТОМАРНАЯ ТРАНЗАКЦИЯ И ОТКАТ (ROLLBACK) ==="
-echo "Создаем игру для теста обслуживания и запускаем 2 сессии:"
-MAINT_GAME_RESP=$(curl -s -X POST "$BASE/games" \
+echo "--- 403 Forbidden: Alice пытается выдать себе роль ADMIN ---"
+curl -s -i -X PATCH -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/users/$ALICE_ID/role" \
   -H "Content-Type: application/json" \
-  -d "{\"title\":\"MaintGame_${TS}\",\"genre\":\"Action\",\"requiredTier\":\"BASIC\",\"maxSlots\":4}")
-MAINT_GAME_ID=$(echo "$MAINT_GAME_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  -d '{"role":"ADMIN"}'
+echo ""
 
-MAINT_USER_RESP=$(curl -s -X POST "$BASE/users" \
+echo ""
+echo "=== 5. ПРИНАДЛЕЖНОСТЬ СЕССИЙ И ИЗОЛЯЦИЯ ПОЛЬЗОВАТЕЛЕЙ ==="
+echo "--- 201 Created: Alice запускает свою сессию в CS2 (1080p, userId берётся из токена) ---"
+ALICE_SESS_RESP=$(curl -s -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions" \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"MaintPlayer\",\"email\":\"maint_${TS}@example.com\",\"subscriptionTier\":\"BASIC\"}")
-MAINT_USER_ID=$(echo "$MAINT_USER_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  -d "{\"gameId\":$GAME1_ID,\"resolution\":1080}")
+echo "$ALICE_SESS_RESP"
+ALICE_SESS_ID=$(echo "$ALICE_SESS_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 
-MAINT_SESS_RESP=$(curl -s -X POST "$BASE/sessions" \
+echo "--- 201 Created: Bob запускает свою сессию в премиум-игре Cyberpunk (2160p) ---"
+BOB_SESS_RESP=$(curl -s -X POST -u "${BOB_EMAIL}:${BOB_PASS}" "$BASE/sessions" \
   -H "Content-Type: application/json" \
-  -d "{\"userId\":$MAINT_USER_ID,\"gameId\":$MAINT_GAME_ID,\"resolution\":1080}")
-MAINT_SESS_ID=$(echo "$MAINT_SESS_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  -d "{\"gameId\":$GAME2_ID,\"resolution\":2160}")
+echo "$BOB_SESS_RESP"
+BOB_SESS_ID=$(echo "$BOB_SESS_RESP" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 
-echo "Текущие слоты игры до вызова обслуживания: 4, статус сессии: ACTIVE"
-
-echo "--- Попытка некорректного вызова scheduleMaintenance (newMaxSlots >= current, ожидаем 409 Conflict) ---"
-curl -s -i -X POST "$BASE/games/$MAINT_GAME_ID/maintenance" \
+echo "--- 403 Forbidden: Alice пытается запустить сессию от имени Bob ---"
+curl -s -i -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions" \
   -H "Content-Type: application/json" \
-  -d '{"newMaxSlots":5,"reason":"Invalid slots increase during maintenance"}'
+  -d "{\"userId\":$BOB_ID,\"gameId\":$GAME1_ID,\"resolution\":1080}"
 echo ""
 
-echo "--- Проверка отката (Rollback): слоты игры не должны измениться (остались 4) ---"
-curl -s "$BASE/games/$MAINT_GAME_ID"
+echo "--- 200 OK: Alice видит только свои сессии (GET /sessions и GET /sessions/detailed) ---"
+curl -s -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions"
+echo ""
+curl -s -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions/detailed"
 echo ""
 
-echo "--- Проверка отката (Rollback): статус сессии должен остаться ACTIVE, notes = null ---"
-curl -s "$BASE/sessions/$MAINT_SESS_ID"
+echo "--- 403 Forbidden: Alice пытается запросить/изменить/остановить чужую сессию Bob ---"
+curl -s -i -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions/$BOB_SESS_ID"
 echo ""
-
-echo "--- Успешный вызов scheduleMaintenance ---"
-curl -s -X POST "$BASE/games/$MAINT_GAME_ID/maintenance" \
+curl -s -i -X PUT -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions/$BOB_SESS_ID" \
   -H "Content-Type: application/json" \
-  -d '{"newMaxSlots":0,"reason":"Scheduled cluster upgrade"}'
+  -d '{"resolution":720,"notes":"Unauthorized edit"}'
+echo ""
+curl -s -i -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions/$BOB_SESS_ID/terminate"
 echo ""
 
-echo "--- Проверка применения: слоты игры стали 0 ---"
-curl -s "$BASE/games/$MAINT_GAME_ID"
+echo "--- Проверка неизменности: сессия Bob осталась ACTIVE, 2160p, notes=null ---"
+curl -s -u "${BOB_EMAIL}:${BOB_PASS}" "$BASE/sessions/$BOB_SESS_ID"
 echo ""
 
-echo "--- Проверка применения: сессия переведена в COMPLETED с причиной в notes ---"
-curl -s "$BASE/sessions/$MAINT_SESS_ID"
+echo "--- 200 OK: Alice управляет своей сессией (pause -> resume -> update -> terminate) ---"
+curl -s -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions/$ALICE_SESS_ID/pause"
 echo ""
-
+curl -s -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions/$ALICE_SESS_ID/resume"
 echo ""
-echo "=== 7. ТРЕБОВАНИЕ 5: ЗАГРУЗКА РЕСУРСОВ БЕЗ ПРОБЛЕМЫ N+1 И ЗАЩИТА ОТ LAZY-500 ==="
-echo "--- Запрос списка сессий с жадной загрузкой (GET /sessions/detailed) ---"
-curl -s "$BASE/sessions/detailed"
-echo ""
-
-echo "--- Стандартный запрос списка сессий (GET /sessions) - работает без LazyInitializationException ---"
-curl -s "$BASE/sessions"
-echo ""
-
-echo "--- Фильтрация игр по наличию свободных слотов (GET /games?hasSlots=true) в 1 SQL запрос ---"
-curl -s "$BASE/games?hasSlots=true"
-echo ""
-
-echo ""
-echo "=== 8. ЦЕЛОСТНОСТЬ ДАННЫХ И УДАЛЕНИЕ СВЯЗАННЫХ РЕСУРСОВ ==="
-echo "Попытка удалить пользователя Bob при активной сессии в Cyberpunk (ожидаем 409):"
-curl -s -i -X DELETE "$BASE/users/$USER2_ID"
-echo ""
-
-echo "Завершаем активную сессию Bob:"
-curl -s -X POST "$BASE/sessions/$SESSION2_ID/terminate"
-echo ""
-
-echo "Удаление пользователя Bob после завершения сессий (ожидаем 204 No Content):"
-curl -s -i -X DELETE "$BASE/users/$USER2_ID"
-echo ""
-
-echo "Проверка, что пользователь удален (ожидаем 404):"
-curl -s -i "$BASE/users/$USER2_ID"
-echo ""
-
-echo ""
-echo "=== 9. ВАЛИДАЦИЯ И ОБРАБОТКА ОШИБОЧНЫХ СЦЕНАРИЕВ ==="
-echo "--- 400: Отрицательное разрешение (resolution = -100) ---"
-curl -s -i -X POST "$BASE/sessions" \
+curl -s -X PUT -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions/$ALICE_SESS_ID" \
   -H "Content-Type: application/json" \
-  -d "{\"userId\":$USER1_ID,\"gameId\":$GAME1_ID,\"resolution\":-100}"
+  -d '{"resolution":720,"notes":"Reduced resolution for lower ping"}'
+echo ""
+curl -s -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions/$ALICE_SESS_ID/terminate"
 echo ""
 
-echo "--- 400: Отрицательный ID в пути (/users/-1) ---"
-curl -s -i "$BASE/users/-1"
+echo ""
+echo "=== 6. АДМИНИСТРАТИВНЫЕ ОПЕРАЦИИ, СТАТИСТИКА И ТЕХОБСЛУЖИВАНИЕ (ROLLBACK) ==="
+echo "--- 403 Forbidden: Alice не может просмотреть /admin/stats ---"
+curl -s -i -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/admin/stats"
 echo ""
 
-echo "--- 400: Невалидный JSON формат ---"
-curl -s -i -X POST "$BASE/users" \
+echo "--- 200 OK: ADMIN получает статистику платформы (GET /admin/stats) ---"
+curl -s -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/admin/stats"
+echo ""
+
+echo "--- 200 OK: ADMIN видит все сессии всех пользователей (GET /sessions/detailed) ---"
+curl -s -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/sessions/detailed"
+echo ""
+
+echo "--- 403 Forbidden: Alice пытается перевести игру на ТО ---"
+curl -s -i -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/games/$GAME2_ID/maintenance" \
   -H "Content-Type: application/json" \
-  -d "not a json"
+  -d '{"newMaxSlots":0,"reason":"Unauthorized maintenance"}'
 echo ""
 
-echo "--- 404: Несуществующий пользователь ---"
-curl -s -i "$BASE/users/99999"
-echo ""
-
-echo "--- 404: Несуществующая игра при запуске сессии ---"
-curl -s -i -X POST "$BASE/sessions" \
+echo "--- 409 Conflict: ADMIN вызывает maintenance с некорректными слотами (проверка rollback) ---"
+curl -s -i -X POST -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/games/$GAME2_ID/maintenance" \
   -H "Content-Type: application/json" \
-  -d "{\"userId\":$USER1_ID,\"gameId\":99999,\"resolution\":1080}"
+  -d '{"newMaxSlots":10,"reason":"Invalid slots increase"}'
 echo ""
 
-echo "--- 409: Standard пользователь не может запустить PREMIUM игру ---"
-curl -s -i -X POST "$BASE/sessions" \
+echo "--- Проверка отката: слоты игры остались 2, сессия Bob осталась ACTIVE ---"
+curl -s -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/games/$GAME2_ID"
+echo ""
+curl -s -u "${BOB_EMAIL}:${BOB_PASS}" "$BASE/sessions/$BOB_SESS_ID"
+echo ""
+
+echo "--- 200 OK: ADMIN успешно переводит игру Cyberpunk на ТО (newMaxSlots=0) ---"
+curl -s -X POST -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/games/$GAME2_ID/maintenance" \
   -H "Content-Type: application/json" \
-  -d "{\"userId\":$USER1_ID,\"gameId\":$GAME2_ID,\"resolution\":1080}"
+  -d '{"newMaxSlots":0,"reason":"Scheduled GPU cluster upgrade"}'
 echo ""
 
-echo "--- 409: Превышение максимального разрешения тарифа (Standard ограничен 1080p, запрос на 2160p) ---"
-curl -s -i -X POST "$BASE/sessions" \
+echo "--- Проверка: сессия Bob автоматически завершена с причиной обслуживания ---"
+curl -s -u "${BOB_EMAIL}:${BOB_PASS}" "$BASE/sessions/$BOB_SESS_ID"
+echo ""
+
+echo ""
+echo "=== 7. БИЗНЕС-ПРАВИЛА И ВАЛИДАЦИЯ (400 / 404 / 409) ==="
+echo "--- 409 Conflict: BASIC пользователь Alice не может запустить PREMIUM игру ---"
+curl -s -i -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions" \
   -H "Content-Type: application/json" \
-  -d "{\"userId\":$USER1_ID,\"gameId\":$GAME1_ID,\"resolution\":2160}"
+  -d "{\"gameId\":$GAME2_ID,\"resolution\":1080}"
 echo ""
 
-echo "=========================================================="
-echo "          ВСЕ СЦЕНАРИИ ТЕСТИРОВАНИЯ УСПЕШНО ВЫПОЛНЕНЫ!     "
-echo "=========================================================="
+echo "--- 409 Conflict: превышение максимального разрешения для BASIC (2160p > 1080p) ---"
+curl -s -i -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions" \
+  -H "Content-Type: application/json" \
+  -d "{\"gameId\":$GAME1_ID,\"resolution\":2160}"
+echo ""
+
+echo "--- 400 Bad Request: отрицательное разрешение ---"
+curl -s -i -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions" \
+  -H "Content-Type: application/json" \
+  -d "{\"gameId\":$GAME1_ID,\"resolution\":-100}"
+echo ""
+
+echo "--- 404 Not Found: несуществующая игра ---"
+curl -s -i -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/games/999999"
+echo ""
+
+echo "================================================================="
+echo "        ВСЕ СЦЕНАРИИ ПРОВЕРКИ ЛР4 УСПЕШНО ВЫПОЛНЕНЫ!             "
+echo "================================================================="

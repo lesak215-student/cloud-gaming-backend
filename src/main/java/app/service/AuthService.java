@@ -14,12 +14,18 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 @Service
 @Transactional
 public class AuthService {
 
     public static final int MIN_PASSWORD_LENGTH = 6;
+    public static final int MAX_PASSWORD_LENGTH = 72;
+    public static final int MAX_NAME_LENGTH = 255;
+    public static final int MAX_EMAIL_LENGTH = 255;
+    public static final Pattern EMAIL_PATTERN =
+            Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -75,8 +81,18 @@ public class AuthService {
         if (name == null || name.isBlank()) {
             throw new ValidationException("User name cannot be empty");
         }
-        if (email == null || email.isBlank() || !email.contains("@")) {
+        if (name.trim().length() > MAX_NAME_LENGTH) {
+            throw new ValidationException("User name must not exceed " + MAX_NAME_LENGTH + " characters");
+        }
+        if (email == null || email.isBlank()) {
             throw new ValidationException("User email must be a valid email address");
+        }
+        String trimmedEmail = email.trim();
+        if (trimmedEmail.length() > MAX_EMAIL_LENGTH) {
+            throw new ValidationException("User email must not exceed " + MAX_EMAIL_LENGTH + " characters");
+        }
+        if (!EMAIL_PATTERN.matcher(trimmedEmail).matches()) {
+            throw new ValidationException("User email must be a valid email address without spaces or colons");
         }
         validatePassword(rawPassword);
     }
@@ -87,6 +103,9 @@ public class AuthService {
         }
         if (rawPassword.length() < MIN_PASSWORD_LENGTH) {
             throw new ValidationException("Password must be at least " + MIN_PASSWORD_LENGTH + " characters long");
+        }
+        if (rawPassword.length() > MAX_PASSWORD_LENGTH) {
+            throw new ValidationException("Password must not exceed " + MAX_PASSWORD_LENGTH + " characters");
         }
     }
 

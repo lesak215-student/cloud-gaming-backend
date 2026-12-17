@@ -232,4 +232,58 @@ class ConcurrencyIntegrationTest {
         }
         pool.shutdownNow();
     }
+
+    @Test
+    @DisplayName("Requirement 5: Same user launching parallel sessions across distinct games respects concurrent session limit")
+    void shouldEnforceUserConcurrentSessionLimitUnderParallelRequests() throws Exception {
+        int gameCount = 5;
+        User basicUser = userRepository.save(new User(
+                null, "Single Slot Player", "single@example.com",
+                SubscriptionTier.BASIC, passwordEncoder.encode("Pass1234!"), Role.USER
+        ));
+
+        List<Game> games = new ArrayList<>();
+        for (int i = 1; i <= gameCount; i++) {
+            games.add(gameRepository.save(new Game(null, "Parallel Game " + i, "Action", SubscriptionTier.BASIC, 10)));
+        }
+
+        ExecutorService pool = Executors.newFixedThreadPool(gameCount);
+        CountDownLatch ready = new CountDownLatch(gameCount);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Integer>> futures = new ArrayList<>();
+
+        for (Game game : games) {
+            futures.add(pool.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                MvcResult res = mockMvc.perform(post("/sessions")
+                                .with(httpBasic(basicUser.getEmail(), "Pass1234!"))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"gameId\":" + game.getId() + ",\"resolution\":1080}"))
+                        .andReturn();
+                return res.getResponse().getStatus();
+            }));
+        }
+
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        start.countDown();
+
+        int createdCount = 0;
+        int conflictCount = 0;
+        for (Future<Integer> f : futures) {
+            int status = f.get(15, TimeUnit.SECONDS);
+            if (status == 201) {
+                createdCount++;
+            } else if (status == 409) {
+                conflictCount++;
+            } else {
+                fail("Unexpected status code during parallel user session launches: " + status);
+            }
+        }
+        pool.shutdownNow();
+
+        assertEquals(1, createdCount, "BASIC user must be allowed strictly 1 concurrent session");
+        assertEquals(gameCount - 1, conflictCount, "Remaining concurrent requests must receive 409 Conflict");
+        assertEquals(1, sessionRepository.countActiveOrPausedSessionsByUserId(basicUser.getId()));
+    }
 }

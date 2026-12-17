@@ -9,6 +9,7 @@ import app.model.User;
 import app.repository.GameRepository;
 import app.repository.GamingSessionRepository;
 import app.repository.UserRepository;
+import app.security.AdminBootstrapInitializer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -407,5 +408,69 @@ class SecurityApiIntegrationTest {
         mockMvc.perform(get("/sessions/" + legacySession.getId())
                         .with(httpBasic("alice@example.com", "Alice123!")))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("API rejects HTTP Basic-incompatible emails (colon/spaces) and overly long fields with 400 Bad Request")
+    void shouldReturn400ForInvalidLoginFormatAndOversizedFields() throws Exception {
+        // Colon in email would break HTTP Basic -> must be rejected with 400
+        mockMvc.perform(post("/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Bad User\",\"email\":\"bad:user@example.com\",\"password\":\"Secret123!\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Name > 255 chars -> 400 (never 500)
+        String longName = "A".repeat(256);
+        mockMvc.perform(post("/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"" + longName + "\",\"email\":\"longname@example.com\",\"password\":\"Secret123!\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Password > 72 chars -> 400
+        String longPassword = "P".repeat(73);
+        mockMvc.perform(post("/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Valid\",\"email\":\"longpass@example.com\",\"password\":\"" + longPassword + "\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Game title > 255 chars & genre > 100 chars -> 400 (never 500)
+        mockMvc.perform(post("/games")
+                        .with(httpBasic("admin@cloudgaming.local", "Admin123!"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"" + "T".repeat(256) + "\",\"genre\":\"RPG\",\"requiredTier\":\"BASIC\",\"maxSlots\":3}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/games")
+                        .with(httpBasic("admin@cloudgaming.local", "Admin123!"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Valid Game\",\"genre\":\"" + "G".repeat(101) + "\",\"requiredTier\":\"BASIC\",\"maxSlots\":3}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("AdminBootstrapInitializer creates admin with configured or generated password only when no admin exists")
+    void shouldBootstrapAdminIdempotentlyWithoutHardcodedCredentials() {
+        sessionRepository.deleteAll();
+        gameRepository.deleteAll();
+        userRepository.deleteAll();
+
+        // 1. Auto-generated password when password property is empty
+        AdminBootstrapInitializer randomBootstrap = new AdminBootstrapInitializer(
+                userRepository, passwordEncoder, true, "Bootstrap Admin", "boot@cloudgaming.local", ""
+        );
+        randomBootstrap.run(null);
+
+        User created = userRepository.findByEmailIgnoreCase("boot@cloudgaming.local").orElseThrow();
+        assertEquals(Role.ADMIN, created.getRole());
+        assertNotNull(created.getPasswordHash());
+        assertFalse(created.getPasswordHash().isBlank());
+
+        // 2. Running bootstrap again when an admin already exists is a no-op
+        AdminBootstrapInitializer secondRun = new AdminBootstrapInitializer(
+                userRepository, passwordEncoder, true, "Another Admin", "another@cloudgaming.local", "CustomPass123!"
+        );
+        secondRun.run(null);
+        assertTrue(userRepository.findByEmailIgnoreCase("another@cloudgaming.local").isEmpty());
+        assertEquals(1, userRepository.countByRole(Role.ADMIN));
     }
 }

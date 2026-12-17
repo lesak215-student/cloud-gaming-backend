@@ -57,13 +57,18 @@ class AuthServiceTest {
     }
 
     @Test
-    @DisplayName("register() should validate name, email and password length")
+    @DisplayName("register() should validate name, email format (no colon/spaces), length limits and password length")
     void shouldValidateRegistrationFields() {
         assertThrows(ValidationException.class, () -> authService.register(null, "a@b.com", "secret123"));
         assertThrows(ValidationException.class, () -> authService.register("  ", "a@b.com", "secret123"));
+        assertThrows(ValidationException.class, () -> authService.register("A".repeat(256), "a@b.com", "secret123"));
         assertThrows(ValidationException.class, () -> authService.register("Alice", "not-an-email", "secret123"));
+        assertThrows(ValidationException.class, () -> authService.register("Alice", "bad:colon@example.com", "secret123"));
+        assertThrows(ValidationException.class, () -> authService.register("Alice", "bad space@example.com", "secret123"));
+        assertThrows(ValidationException.class, () -> authService.register("Alice", "a".repeat(250) + "@example.com", "secret123"));
         assertThrows(ValidationException.class, () -> authService.register("Alice", "a@b.com", null));
         assertThrows(ValidationException.class, () -> authService.register("Alice", "a@b.com", "12345"));
+        assertThrows(ValidationException.class, () -> authService.register("Alice", "a@b.com", "p".repeat(73)));
         assertEquals(0, userRepository.count());
     }
 

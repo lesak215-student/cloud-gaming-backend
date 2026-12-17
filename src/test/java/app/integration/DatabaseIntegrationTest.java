@@ -217,8 +217,8 @@ class DatabaseIntegrationTest {
     }
 
     @Test
-    @DisplayName("Assignment 4 Requirement 6: Flyway V3 & V4 preserve legacy V1/V2 users and sessions")
-    void shouldPreserveLegacyDataAcrossFlywayV1V2ToV3V4Migration() throws Exception {
+    @DisplayName("Assignment 4 Requirement 6: Flyway V3 preserves legacy V1/V2 users and sessions")
+    void shouldPreserveLegacyDataAcrossFlywayV1V2ToV3Migration() throws Exception {
         String url = "jdbc:h2:mem:legacy_migration_test;DB_CLOSE_DELAY=-1;MODE=PostgreSQL";
 
         // Apply only Lab 3 schema (V1 + V2)
@@ -239,14 +239,14 @@ class DatabaseIntegrationTest {
                     "VALUES (1, 1, CURRENT_TIMESTAMP, 1080, 'ACTIVE', 'Historical session')");
         }
 
-        // Upgrade schema to V3 + V4
+        // Upgrade schema to V3
         Flyway.configure()
                 .dataSource(url, "sa", "")
                 .locations("classpath:db/migration")
                 .load()
                 .migrate();
 
-        // Verify legacy users, their historical sessions, and seeded default admin
+        // Verify legacy users and their historical sessions are preserved
         try (Connection conn = DriverManager.getConnection(url, "sa", "");
              Statement st = conn.createStatement()) {
             try (ResultSet rs = st.executeQuery("SELECT id, name, email, role, password_hash FROM users ORDER BY id")) {
@@ -261,11 +261,6 @@ class DatabaseIntegrationTest {
                 assertEquals("legacy.bob@example.com", rs.getString("email"));
                 assertEquals("USER", rs.getString("role"));
                 assertTrue(passwordEncoder.matches("ChangeMe123!", rs.getString("password_hash")));
-
-                assertTrue(rs.next());
-                assertEquals("admin@cloudgaming.local", rs.getString("email"));
-                assertEquals("ADMIN", rs.getString("role"));
-                assertTrue(passwordEncoder.matches("Admin123!", rs.getString("password_hash")));
                 assertFalse(rs.next());
             }
 

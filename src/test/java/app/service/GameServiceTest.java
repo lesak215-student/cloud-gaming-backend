@@ -67,6 +67,8 @@ class GameServiceTest {
         assertThrows(ValidationException.class, () -> gameService.create(adminPrincipal, "Dota 2", "MOBA", null, 2));
         assertThrows(ValidationException.class, () -> gameService.create(adminPrincipal, "Dota 2", "MOBA", SubscriptionTier.BASIC, 0));
         assertThrows(ValidationException.class, () -> gameService.create(adminPrincipal, "Dota 2", "MOBA", SubscriptionTier.BASIC, -5));
+        assertThrows(ValidationException.class, () -> gameService.create(adminPrincipal, "T".repeat(256), "MOBA", SubscriptionTier.BASIC, 2));
+        assertThrows(ValidationException.class, () -> gameService.create(adminPrincipal, "Dota 2", "G".repeat(101), SubscriptionTier.BASIC, 2));
     }
 
     @Test

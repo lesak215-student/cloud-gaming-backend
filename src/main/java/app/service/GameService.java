@@ -21,6 +21,10 @@ import java.util.List;
 @Transactional
 public class GameService {
 
+    public static final int MAX_TITLE_LENGTH = 255;
+    public static final int MAX_GENRE_LENGTH = 100;
+    public static final int MAX_REASON_LENGTH = 1000;
+
     private final GameRepository gameRepository;
     private final GamingSessionRepository sessionRepository;
 
@@ -110,6 +114,9 @@ public class GameService {
         if (reason == null || reason.isBlank()) {
             throw new ValidationException("Maintenance reason cannot be empty");
         }
+        if (reason.trim().length() > MAX_REASON_LENGTH) {
+            throw new ValidationException("Maintenance reason must not exceed " + MAX_REASON_LENGTH + " characters");
+        }
 
         Game game = gameRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Game not found with id: " + id));
@@ -139,8 +146,14 @@ public class GameService {
         if (title == null || title.isBlank()) {
             throw new ValidationException("Game title cannot be empty");
         }
+        if (title.trim().length() > MAX_TITLE_LENGTH) {
+            throw new ValidationException("Game title must not exceed " + MAX_TITLE_LENGTH + " characters");
+        }
         if (genre == null || genre.isBlank()) {
             throw new ValidationException("Game genre cannot be empty");
+        }
+        if (genre.trim().length() > MAX_GENRE_LENGTH) {
+            throw new ValidationException("Game genre must not exceed " + MAX_GENRE_LENGTH + " characters");
         }
         if (requiredTier == null) {
             throw new ValidationException("Required tier must be specified");
