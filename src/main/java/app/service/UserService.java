@@ -15,7 +15,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
-import java.util.Locale;
 
 @Service
 @Transactional
@@ -40,55 +39,61 @@ public class UserService {
                        SubscriptionTier tier,
                        Role role) {
         requireAdmin(actor, "Only administrators can create users directly");
-        validateUserData(name, email, tier);
-        validatePassword(rawPassword);
+        String trimmedName = UserInputValidator.validateAndTrimName(name);
+        String normalizedEmail = UserInputValidator.validateAndNormalizeEmail(email);
+        UserInputValidator.validatePassword(rawPassword);
+        if (tier == null) {
+            throw new ValidationException("Subscription tier is required");
+        }
         if (role == null) {
             throw new ValidationException("User role is required");
         }
-        String normalizedEmail = normalizeEmail(email);
         if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             throw new BusinessRuleException("User with email already exists: " + normalizedEmail);
         }
         String passwordHash = passwordEncoder.encode(rawPassword);
-        User user = new User(null, name.trim(), normalizedEmail, tier, passwordHash, role);
+        User user = new User(null, trimmedName, normalizedEmail, tier, passwordHash, role);
         return userRepository.save(user);
     }
 
     public User updateProfile(UserPrincipal actor, Long id, String name, String email) {
-        validatePositiveId(id);
+        UserInputValidator.validatePositiveUserId(id);
         requireSelfOrAdmin(actor, id, "You do not have permission to update another user's profile");
-        validateNameAndEmail(name, email);
+        String trimmedName = UserInputValidator.validateAndTrimName(name);
+        String normalizedEmail = UserInputValidator.validateAndNormalizeEmail(email);
 
         User existing = userRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
 
-        String normalizedEmail = normalizeEmail(email);
         ensureEmailUniqueForUpdate(id, normalizedEmail);
 
-        User updated = existing.withDetails(name.trim(), normalizedEmail);
+        User updated = existing.withDetails(trimmedName, normalizedEmail);
         return userRepository.save(updated);
     }
 
     public User update(UserPrincipal actor, Long id, String name, String email, SubscriptionTier tier) {
-        validatePositiveId(id);
+        UserInputValidator.validatePositiveUserId(id);
         requireAdmin(actor, "Only administrators can update full user details including subscription tier");
         User existing = userRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
-        validateUserData(name, email, tier);
+        String trimmedName = UserInputValidator.validateAndTrimName(name);
+        String normalizedEmail = UserInputValidator.validateAndNormalizeEmail(email);
+        if (tier == null) {
+            throw new ValidationException("Subscription tier is required");
+        }
 
-        String normalizedEmail = normalizeEmail(email);
         ensureEmailUniqueForUpdate(id, normalizedEmail);
 
         if (sessionRepository.hasActiveOrPausedSessionForUser(id) && tier != existing.getSubscriptionTier()) {
             throw new BusinessRuleException("Cannot change subscription tier while user has an active or paused session");
         }
 
-        User updated = existing.withDetails(name.trim(), normalizedEmail, tier);
+        User updated = existing.withDetails(trimmedName, normalizedEmail, tier);
         return userRepository.save(updated);
     }
 
     public User updateSubscriptionTier(UserPrincipal actor, Long id, SubscriptionTier tier) {
-        validatePositiveId(id);
+        UserInputValidator.validatePositiveUserId(id);
         requireAdmin(actor, "Only administrators can change user subscription tiers");
         if (tier == null) {
             throw new ValidationException("Subscription tier is required");
@@ -106,7 +111,7 @@ public class UserService {
     }
 
     public User updateRole(UserPrincipal actor, Long id, Role newRole) {
-        validatePositiveId(id);
+        UserInputValidator.validatePositiveUserId(id);
         requireAdmin(actor, "Only administrators can change user roles");
         if (newRole == null) {
             throw new ValidationException("User role is required");
@@ -135,9 +140,21 @@ public class UserService {
         return userRepository.save(updated);
     }
 
+    public void resetPassword(UserPrincipal actor, Long id, String newPassword) {
+        UserInputValidator.validatePositiveUserId(id);
+        requireAdmin(actor, "Only administrators can set or reset another user's password");
+        UserInputValidator.validatePassword(newPassword);
+
+        User existing = userRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
+
+        existing.setPasswordHash(passwordEncoder.encode(newPassword));
+        userRepository.save(existing);
+    }
+
     @Transactional(readOnly = true)
     public User getById(UserPrincipal actor, Long id) {
-        validatePositiveId(id);
+        UserInputValidator.validatePositiveUserId(id);
         requireSelfOrAdmin(actor, id, "You do not have permission to view another user's profile");
         return userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
@@ -150,7 +167,7 @@ public class UserService {
     }
 
     public void delete(UserPrincipal actor, Long id) {
-        validatePositiveId(id);
+        UserInputValidator.validatePositiveUserId(id);
         requireSelfOrAdmin(actor, id, "You do not have permission to delete another user");
 
         User snapshot = userRepository.findById(id)
@@ -185,54 +202,6 @@ public class UserService {
                 throw new BusinessRuleException("Email is already taken by another user: " + normalizedEmail);
             }
         });
-    }
-
-    private void validatePositiveId(Long id) {
-        if (id == null || id <= 0) {
-            throw new ValidationException("User id must be a positive integer");
-        }
-    }
-
-    private void validateNameAndEmail(String name, String email) {
-        if (name == null || name.isBlank()) {
-            throw new ValidationException("User name cannot be empty");
-        }
-        if (name.trim().length() > AuthService.MAX_NAME_LENGTH) {
-            throw new ValidationException("User name must not exceed " + AuthService.MAX_NAME_LENGTH + " characters");
-        }
-        if (email == null || email.isBlank()) {
-            throw new ValidationException("User email must be a valid email address");
-        }
-        String trimmedEmail = email.trim();
-        if (trimmedEmail.length() > AuthService.MAX_EMAIL_LENGTH) {
-            throw new ValidationException("User email must not exceed " + AuthService.MAX_EMAIL_LENGTH + " characters");
-        }
-        if (!AuthService.EMAIL_PATTERN.matcher(trimmedEmail).matches()) {
-            throw new ValidationException("User email must be a valid email address without spaces or colons");
-        }
-    }
-
-    private void validateUserData(String name, String email, SubscriptionTier tier) {
-        validateNameAndEmail(name, email);
-        if (tier == null) {
-            throw new ValidationException("Subscription tier is required");
-        }
-    }
-
-    private void validatePassword(String rawPassword) {
-        if (rawPassword == null || rawPassword.isBlank()) {
-            throw new ValidationException("Password cannot be empty");
-        }
-        if (rawPassword.length() < AuthService.MIN_PASSWORD_LENGTH) {
-            throw new ValidationException("Password must be at least " + AuthService.MIN_PASSWORD_LENGTH + " characters long");
-        }
-        if (rawPassword.length() > AuthService.MAX_PASSWORD_LENGTH) {
-            throw new ValidationException("Password must not exceed " + AuthService.MAX_PASSWORD_LENGTH + " characters");
-        }
-    }
-
-    private String normalizeEmail(String email) {
-        return email.trim().toLowerCase(Locale.ROOT);
     }
 
     private void requireAdmin(UserPrincipal actor, String message) {

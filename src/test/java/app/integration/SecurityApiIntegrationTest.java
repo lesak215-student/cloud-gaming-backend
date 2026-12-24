@@ -22,6 +22,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 
@@ -33,8 +34,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
-@DisplayName("API Security & Access Control Integration Tests")
-class SecurityApiIntegrationTest {
+@DisplayName("API Security & Access Control Integration Tests (PostgreSQL 18)")
+class SecurityApiIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
@@ -53,6 +54,9 @@ class SecurityApiIntegrationTest {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     private User admin;
     private User alice;
@@ -376,23 +380,44 @@ class SecurityApiIntegrationTest {
     }
 
     @Test
-    @DisplayName("Migrated legacy user works seamlessly with historical sessions under new access model")
-    void shouldAllowLegacyMigratedUserToWorkWithExistingSessions() throws Exception {
-        // Simulate legacy user migrated by V3 (password hash of ChangeMe123!, role USER)
+    @DisplayName("Migrated legacy user has login disabled until admin provisions an individual password")
+    void shouldLockLegacyUserUntilAdminProvisionsIndividualPassword() throws Exception {
+        // Legacy user migrated by V3 has passwordHash = null and role = USER (no shared password)
         User legacyUser = userRepository.save(new User(
                 null,
                 "Legacy Player",
                 "legacy@example.com",
                 SubscriptionTier.BASIC,
-                "$2a$10$.HyWCtAorWWoFOUqcaVXv.wO4Fmla3XGyKLUbOIx11DzesG17dwSe",
+                null,
                 Role.USER
         ));
         GamingSession legacySession = sessionRepository.save(
                 new GamingSession(null, legacyUser, basicGame, Instant.now(), null, 1080, SessionStatus.ACTIVE, "Pre-migration session")
         );
 
-        // Legacy user logs in with temporary migration password and sees their historical session
+        // Login attempts before password provisioning are rejected with 401
         mockMvc.perform(get("/sessions").with(httpBasic("legacy@example.com", "ChangeMe123!")))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/sessions").with(httpBasic("legacy@example.com", "")))
+                .andExpect(status().isUnauthorized());
+
+        // Regular user Alice cannot provision/reset legacy user's password -> 403
+        mockMvc.perform(put("/users/" + legacyUser.getId() + "/password")
+                        .with(httpBasic("alice@example.com", "Alice123!"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"HackedPass123!\"}"))
+                .andExpect(status().isForbidden());
+        assertNull(userRepository.findById(legacyUser.getId()).orElseThrow().getPasswordHash());
+
+        // Admin provisions an individual password for the migrated user -> 204 No Content
+        mockMvc.perform(put("/users/" + legacyUser.getId() + "/password")
+                        .with(httpBasic("admin@cloudgaming.local", "Admin123!"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"IndividualSecret99!\"}"))
+                .andExpect(status().isNoContent());
+
+        // Legacy user logs in with their individual password and accesses their historical session
+        mockMvc.perform(get("/sessions").with(httpBasic("legacy@example.com", "IndividualSecret99!")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(1)))
                 .andExpect(jsonPath("$[0].id").value(legacySession.getId()))
@@ -400,7 +425,7 @@ class SecurityApiIntegrationTest {
 
         // Legacy user can terminate their own historical session
         mockMvc.perform(post("/sessions/" + legacySession.getId() + "/terminate")
-                        .with(httpBasic("legacy@example.com", "ChangeMe123!")))
+                        .with(httpBasic("legacy@example.com", "IndividualSecret99!")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"));
 
@@ -448,29 +473,49 @@ class SecurityApiIntegrationTest {
     }
 
     @Test
-    @DisplayName("AdminBootstrapInitializer creates admin with configured or generated password only when no admin exists")
-    void shouldBootstrapAdminIdempotentlyWithoutHardcodedCredentials() {
+    @DisplayName("AdminBootstrapInitializer requires explicit password, promotes existing user if email matches, and stays idempotent")
+    void shouldBootstrapAdminSafelyWithoutGeneratingOrLoggingPasswords() {
         sessionRepository.deleteAll();
         gameRepository.deleteAll();
         userRepository.deleteAll();
 
-        // 1. Auto-generated password when password property is empty
-        AdminBootstrapInitializer randomBootstrap = new AdminBootstrapInitializer(
+        // 1. Missing password when no ADMIN exists -> fails fast
+        AdminBootstrapInitializer missingPasswordBootstrap = new AdminBootstrapInitializer(
                 userRepository, passwordEncoder, true, "Bootstrap Admin", "boot@cloudgaming.local", ""
         );
-        randomBootstrap.run(null);
+        assertThrows(IllegalStateException.class, () -> missingPasswordBootstrap.run(null));
+        assertEquals(0, userRepository.countByRole(Role.ADMIN));
 
-        User created = userRepository.findByEmailIgnoreCase("boot@cloudgaming.local").orElseThrow();
-        assertEquals(Role.ADMIN, created.getRole());
-        assertNotNull(created.getPasswordHash());
-        assertFalse(created.getPasswordHash().isBlank());
-
-        // 2. Running bootstrap again when an admin already exists is a no-op
-        AdminBootstrapInitializer secondRun = new AdminBootstrapInitializer(
-                userRepository, passwordEncoder, true, "Another Admin", "another@cloudgaming.local", "CustomPass123!"
+        // 2. If configured admin email already belongs to a regular USER, promote that user to ADMIN
+        User existingRegular = userRepository.save(new User(
+                null, "Existing User", "boot@cloudgaming.local", SubscriptionTier.BASIC, null, Role.USER
+        ));
+        AdminBootstrapInitializer promoteBootstrap = new AdminBootstrapInitializer(
+                userRepository, passwordEncoder, true, "Bootstrap Admin", "boot@cloudgaming.local", "InitialAdminPass123!"
         );
-        secondRun.run(null);
+        transactionTemplate.executeWithoutResult(status -> promoteBootstrap.run(null));
+
+        User promoted = userRepository.findById(existingRegular.getId()).orElseThrow();
+        assertEquals(Role.ADMIN, promoted.getRole());
+        assertTrue(passwordEncoder.matches("InitialAdminPass123!", promoted.getPasswordHash()));
+        assertEquals(1, userRepository.countByRole(Role.ADMIN));
+
+        // 3. Subsequent startups when an ADMIN already exists succeed even without APP_ADMIN_PASSWORD
+        AdminBootstrapInitializer subsequentRestart = new AdminBootstrapInitializer(
+                userRepository, passwordEncoder, true, "Another Admin", "another@cloudgaming.local", ""
+        );
+        assertDoesNotThrow(() -> subsequentRestart.run(null));
         assertTrue(userRepository.findByEmailIgnoreCase("another@cloudgaming.local").isEmpty());
         assertEquals(1, userRepository.countByRole(Role.ADMIN));
+
+        // 4. Fresh database with no users creates new ADMIN account
+        userRepository.deleteAll();
+        AdminBootstrapInitializer freshBootstrap = new AdminBootstrapInitializer(
+                userRepository, passwordEncoder, true, "Fresh Admin", "fresh@cloudgaming.local", "FreshAdminPass123!"
+        );
+        freshBootstrap.run(null);
+        User freshAdmin = userRepository.findByEmailIgnoreCase("fresh@cloudgaming.local").orElseThrow();
+        assertEquals(Role.ADMIN, freshAdmin.getRole());
+        assertTrue(passwordEncoder.matches("FreshAdminPass123!", freshAdmin.getPasswordHash()));
     }
 }

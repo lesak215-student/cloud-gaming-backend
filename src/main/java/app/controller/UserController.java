@@ -1,5 +1,6 @@
 package app.controller;
 
+import app.dto.AdminResetPasswordRequest;
 import app.dto.CreateUserRequest;
 import app.dto.UpdateRoleRequest;
 import app.dto.UpdateSubscriptionRequest;
@@ -100,6 +101,15 @@ public class UserController {
                                    @PathVariable Long id,
                                    @Valid @RequestBody UpdateRoleRequest request) {
         return UserResponse.from(userService.updateRole(principal, id, request.role));
+    }
+
+    @PutMapping("/{id}/password")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Void> resetPassword(@AuthenticationPrincipal UserPrincipal principal,
+                                              @PathVariable Long id,
+                                              @Valid @RequestBody AdminResetPasswordRequest request) {
+        userService.resetPassword(principal, id, request.newPassword);
+        return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/{id}")

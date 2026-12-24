@@ -241,4 +241,23 @@ class UserServiceTest {
         assertThrows(ValidationException.class, () -> userService.delete(adminPrincipal, 0L));
         assertThrows(ResourceNotFoundException.class, () -> userService.delete(adminPrincipal, 999L));
     }
+
+    @Test
+    @DisplayName("resetPassword() should allow ADMIN to provision password for legacy user and deny regular USER")
+    void shouldResetPasswordForAdminOnly() {
+        User legacy = userRepository.save(new User(null, "Legacy", "legacy@example.com", SubscriptionTier.BASIC, null, Role.USER));
+        User alice = userService.create(adminPrincipal, "Alice", "alice@example.com", "pass123", SubscriptionTier.BASIC, Role.USER);
+
+        assertThrows(ForbiddenException.class,
+                () -> userService.resetPassword(UserPrincipal.from(alice), legacy.getId(), "NewPass123!"));
+        assertNull(userRepository.findById(legacy.getId()).orElseThrow().getPasswordHash());
+
+        assertThrows(ValidationException.class,
+                () -> userService.resetPassword(adminPrincipal, legacy.getId(), "123"));
+
+        userService.resetPassword(adminPrincipal, legacy.getId(), "LegacySecret123!");
+        String hash = userRepository.findById(legacy.getId()).orElseThrow().getPasswordHash();
+        assertNotNull(hash);
+        assertNotEquals("LegacySecret123!", hash);
+    }
 }

@@ -4,7 +4,7 @@ import app.model.Role;
 import app.model.SubscriptionTier;
 import app.model.User;
 import app.repository.UserRepository;
-import app.service.AuthService;
+import app.service.UserInputValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -14,15 +14,12 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.security.SecureRandom;
-import java.util.Locale;
+import java.util.Optional;
 
 @Component
 public class AdminBootstrapInitializer implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(AdminBootstrapInitializer.class);
-    private static final String PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*";
-    private static final int GENERATED_PASSWORD_LENGTH = 16;
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -30,7 +27,6 @@ public class AdminBootstrapInitializer implements ApplicationRunner {
     private final String adminName;
     private final String adminEmail;
     private final String adminPassword;
-    private final SecureRandom secureRandom = new SecureRandom();
 
     public AdminBootstrapInitializer(
             UserRepository userRepository,
@@ -57,42 +53,37 @@ public class AdminBootstrapInitializer implements ApplicationRunner {
             return;
         }
 
-        String normalizedEmail = adminEmail.trim().toLowerCase(Locale.ROOT);
-        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
-            log.warn("Bootstrap admin email '{}' is already occupied by a non-admin account; skipping bootstrap", normalizedEmail);
-            return;
+        if (adminPassword == null || adminPassword.isBlank()) {
+            throw new IllegalStateException(
+                    "No ADMIN account exists in database. Provide APP_ADMIN_EMAIL and APP_ADMIN_PASSWORD " +
+                    "environment variables (or app.security.bootstrap-admin.password) to initialize the first administrator."
+            );
         }
 
-        boolean generated = (adminPassword == null || adminPassword.isBlank());
-        String effectivePassword = generated ? generateRandomPassword() : adminPassword;
-        if (effectivePassword.length() < AuthService.MIN_PASSWORD_LENGTH || effectivePassword.length() > AuthService.MAX_PASSWORD_LENGTH) {
-            throw new IllegalStateException("Bootstrap admin password length must be between "
-                    + AuthService.MIN_PASSWORD_LENGTH + " and " + AuthService.MAX_PASSWORD_LENGTH + " characters");
+        String trimmedName = UserInputValidator.validateAndTrimName(adminName);
+        String normalizedEmail = UserInputValidator.validateAndNormalizeEmail(adminEmail);
+        UserInputValidator.validatePassword(adminPassword);
+        String encodedPassword = passwordEncoder.encode(adminPassword);
+
+        Optional<User> existing = userRepository.findByEmailIgnoreCase(normalizedEmail);
+        if (existing.isPresent()) {
+            User locked = userRepository.findByIdForUpdate(existing.get().getId()).orElse(existing.get());
+            locked.setRole(Role.ADMIN);
+            locked.setPasswordHash(encodedPassword);
+            userRepository.save(locked);
+            log.info("Promoted existing account '{}' to initial ADMIN", normalizedEmail);
+            return;
         }
 
         User admin = new User(
                 null,
-                adminName.trim(),
+                trimmedName,
                 normalizedEmail,
                 SubscriptionTier.PREMIUM,
-                passwordEncoder.encode(effectivePassword),
+                encodedPassword,
                 Role.ADMIN
         );
         userRepository.save(admin);
-
-        if (generated) {
-            log.info("Initialized default ADMIN account '{}' with generated one-time password: {} (change it via PUT /auth/password)",
-                    normalizedEmail, effectivePassword);
-        } else {
-            log.info("Initialized default ADMIN account '{}' from environment/application configuration", normalizedEmail);
-        }
-    }
-
-    private String generateRandomPassword() {
-        StringBuilder sb = new StringBuilder(GENERATED_PASSWORD_LENGTH);
-        for (int i = 0; i < GENERATED_PASSWORD_LENGTH; i++) {
-            sb.append(PASSWORD_ALPHABET.charAt(secureRandom.nextInt(PASSWORD_ALPHABET.length())));
-        }
-        return sb.toString();
+        log.info("Initialized default ADMIN account '{}'", normalizedEmail);
     }
 }

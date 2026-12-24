@@ -177,6 +177,28 @@ curl -s -i -X PATCH -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/users/$ALICE_ID/rol
   -d '{"role":"ADMIN"}'
 echo ""
 
+echo "--- 403 Forbidden: Alice пытается сбросить пароль Bob (PUT /users/{id}/password) ---"
+curl -s -i -X PUT -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/users/$BOB_ID/password" \
+  -H "Content-Type: application/json" \
+  -d '{"newPassword":"HackedBobPass123!"}'
+echo ""
+
+echo "--- 204 No Content: ADMIN задаёт новый индивидуальный пароль для Bob (PUT /users/{id}/password) ---"
+BOB_NEW_PASS="BobAdminReset456!"
+curl -s -i -X PUT -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/users/$BOB_ID/password" \
+  -H "Content-Type: application/json" \
+  -d "{\"newPassword\":\"${BOB_NEW_PASS}\"}"
+echo ""
+
+echo "--- 401 Unauthorized: старый пароль Bob больше не действует ---"
+curl -s -i -u "${BOB_EMAIL}:${BOB_PASS}" "$BASE/auth/me"
+echo ""
+
+echo "--- 200 OK: Bob входит с новым индивидуальным паролем ---"
+curl -s -u "${BOB_EMAIL}:${BOB_NEW_PASS}" "$BASE/auth/me"
+echo ""
+BOB_PASS="$BOB_NEW_PASS"
+
 echo ""
 echo "=== 5. ПРИНАДЛЕЖНОСТЬ СЕССИЙ И ИЗОЛЯЦИЯ ПОЛЬЗОВАТЕЛЕЙ ==="
 echo "--- 201 Created: Alice запускает свою сессию в CS2 (1080p, userId берётся из токена) ---"
@@ -232,7 +254,7 @@ curl -s -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/sessions/$ALICE_SESS_ID
 echo ""
 
 echo ""
-echo "=== 6. АДМИНИСТРАТИВНЫЕ ОПЕРАЦИИ, СТАТИСТИКА И ТЕХОБСЛУЖИВАНИЕ (ROLLBACK) ==="
+echo "=== 6. АДМИНИСТРАТИВНЫЕ ОПЕРАЦИИ, СТАТИСТИКА И ТЕХОБСЛУЖИВАНИЕ ==="
 echo "--- 403 Forbidden: Alice не может просмотреть /admin/stats ---"
 curl -s -i -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/admin/stats"
 echo ""
@@ -251,13 +273,14 @@ curl -s -i -X POST -u "${ALICE_EMAIL}:${ALICE_PASS}" "$BASE/games/$GAME2_ID/main
   -d '{"newMaxSlots":0,"reason":"Unauthorized maintenance"}'
 echo ""
 
-echo "--- 409 Conflict: ADMIN вызывает maintenance с некорректными слотами (проверка rollback) ---"
+echo "--- 409 Conflict: ADMIN вызывает maintenance с newMaxSlots >= текущих (проверка бизнес-правила и неизменности данных) ---"
+echo "(Примечание: реальный rollback транзакции при сбое записи проверяется в DatabaseIntegrationTest)"
 curl -s -i -X POST -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/games/$GAME2_ID/maintenance" \
   -H "Content-Type: application/json" \
   -d '{"newMaxSlots":10,"reason":"Invalid slots increase"}'
 echo ""
 
-echo "--- Проверка отката: слоты игры остались 2, сессия Bob осталась ACTIVE ---"
+echo "--- Проверка неизменности: слоты игры остались 2, сессия Bob осталась ACTIVE ---"
 curl -s -u "${ADMIN_EMAIL}:${ADMIN_PASSWORD}" "$BASE/games/$GAME2_ID"
 echo ""
 curl -s -u "${BOB_EMAIL}:${BOB_PASS}" "$BASE/sessions/$BOB_SESS_ID"

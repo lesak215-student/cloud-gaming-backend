@@ -28,8 +28,8 @@ import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import javax.sql.DataSource;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Instant;
@@ -41,8 +41,8 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 
 @SpringBootTest
-@DisplayName("Database Integration Tests - Persistence, Relationships, Rollback, N+1 & Legacy Migration")
-class DatabaseIntegrationTest {
+@DisplayName("PostgreSQL 18 Database Integration Tests - Persistence, Relationships, Rollback, N+1 & Legacy Migration")
+class DatabaseIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Autowired
     private UserService userService;
@@ -64,6 +64,9 @@ class DatabaseIntegrationTest {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private DataSource dataSource;
 
     @Autowired
     private EntityManager entityManager;
@@ -217,60 +220,92 @@ class DatabaseIntegrationTest {
     }
 
     @Test
-    @DisplayName("Assignment 4 Requirement 6: Flyway V3 preserves legacy V1/V2 users and sessions")
-    void shouldPreserveLegacyDataAcrossFlywayV1V2ToV3Migration() throws Exception {
-        String url = "jdbc:h2:mem:legacy_migration_test;DB_CLOSE_DELAY=-1;MODE=PostgreSQL";
+    @DisplayName("Assignment 4 Requirement 6: PostgreSQL 18 Flyway V3 preserves legacy data, resolves case-colliding emails and sets no shared password")
+    void shouldPreserveLegacyDataAndResolveCaseCollidingEmailsOnPostgresMigration() throws Exception {
+        String schema = "legacy_migration_test";
 
-        // Apply only Lab 3 schema (V1 + V2)
-        Flyway.configure()
-                .dataSource(url, "sa", "")
-                .locations("classpath:db/migration")
-                .target("2")
-                .load()
-                .migrate();
-
-        // Populate legacy data as it existed before Assignment 4
-        try (Connection conn = DriverManager.getConnection(url, "sa", "");
+        try (Connection conn = dataSource.getConnection();
              Statement st = conn.createStatement()) {
-            st.execute("INSERT INTO users (name, email, subscription_tier) VALUES ('Legacy Alice', '  Legacy.Alice@Example.COM ', 'BASIC')");
-            st.execute("INSERT INTO users (name, email, subscription_tier) VALUES ('Legacy Bob', 'legacy.bob@example.com', 'PREMIUM')");
-            st.execute("INSERT INTO games (title, genre, required_tier, max_slots) VALUES ('CS2', 'Shooter', 'BASIC', 5)");
-            st.execute("INSERT INTO gaming_sessions (user_id, game_id, started_at, resolution, status, notes) " +
-                    "VALUES (1, 1, CURRENT_TIMESTAMP, 1080, 'ACTIVE', 'Historical session')");
+            st.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+            st.execute("CREATE SCHEMA " + schema);
         }
 
-        // Upgrade schema to V3
-        Flyway.configure()
-                .dataSource(url, "sa", "")
-                .locations("classpath:db/migration")
-                .load()
-                .migrate();
+        try {
+            // 1. Apply Lab 3 schema (V1 + V2) on PostgreSQL 18
+            Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(schema)
+                    .defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .target("2")
+                    .load()
+                    .migrate();
 
-        // Verify legacy users and their historical sessions are preserved
-        try (Connection conn = DriverManager.getConnection(url, "sa", "");
-             Statement st = conn.createStatement()) {
-            try (ResultSet rs = st.executeQuery("SELECT id, name, email, role, password_hash FROM users ORDER BY id")) {
-                assertTrue(rs.next());
-                assertEquals("Legacy Alice", rs.getString("name"));
-                assertEquals("legacy.alice@example.com", rs.getString("email"));
-                assertEquals("USER", rs.getString("role"));
-                assertTrue(passwordEncoder.matches("ChangeMe123!", rs.getString("password_hash")));
-
-                assertTrue(rs.next());
-                assertEquals("Legacy Bob", rs.getString("name"));
-                assertEquals("legacy.bob@example.com", rs.getString("email"));
-                assertEquals("USER", rs.getString("role"));
-                assertTrue(passwordEncoder.matches("ChangeMe123!", rs.getString("password_hash")));
-                assertFalse(rs.next());
+            // 2. Insert legacy V1/V2 data including case-colliding emails ('Alice@example.com' and 'alice@example.com')
+            try (Connection conn = dataSource.getConnection();
+                 Statement st = conn.createStatement()) {
+                st.execute("INSERT INTO " + schema + ".users (name, email, subscription_tier) VALUES ('Alice Upper', 'Alice@example.com', 'BASIC')");
+                st.execute("INSERT INTO " + schema + ".users (name, email, subscription_tier) VALUES ('Alice Lower', 'alice@example.com', 'PREMIUM')");
+                st.execute("INSERT INTO " + schema + ".users (name, email, subscription_tier) VALUES ('Bob Mixed', '  Bob@Example.COM ', 'BASIC')");
+                st.execute("INSERT INTO " + schema + ".games (title, genre, required_tier, max_slots) VALUES ('CS2', 'Shooter', 'BASIC', 5)");
+                st.execute("INSERT INTO " + schema + ".gaming_sessions (user_id, game_id, started_at, resolution, status, notes) " +
+                        "VALUES (1, 1, CURRENT_TIMESTAMP, 1080, 'ACTIVE', 'Session of Alice Upper')");
+                st.execute("INSERT INTO " + schema + ".gaming_sessions (user_id, game_id, started_at, resolution, status, notes) " +
+                        "VALUES (2, 1, CURRENT_TIMESTAMP, 2160, 'PAUSED', 'Session of Alice Lower')");
             }
 
-            try (ResultSet rs = st.executeQuery("SELECT user_id, game_id, status, notes FROM gaming_sessions")) {
-                assertTrue(rs.next());
-                assertEquals(1L, rs.getLong("user_id"));
-                assertEquals(1L, rs.getLong("game_id"));
-                assertEquals("ACTIVE", rs.getString("status"));
-                assertEquals("Historical session", rs.getString("notes"));
-                assertFalse(rs.next());
+            // 3. Apply V3 on top of legacy data
+            Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(schema)
+                    .defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .load()
+                    .migrate();
+
+            // 4. Verify all users & sessions preserved, case collision resolved, and password_hash is NULL (no shared password)
+            try (Connection conn = dataSource.getConnection();
+                 Statement st = conn.createStatement()) {
+                try (ResultSet rs = st.executeQuery("SELECT id, name, email, role, password_hash FROM " + schema + ".users ORDER BY id")) {
+                    assertTrue(rs.next());
+                    assertEquals("Alice Upper", rs.getString("name"));
+                    assertEquals("alice@example.com", rs.getString("email"));
+                    assertEquals("USER", rs.getString("role"));
+                    assertNull(rs.getString("password_hash"), "Legacy user must not receive a shared password");
+
+                    assertTrue(rs.next());
+                    assertEquals("Alice Lower", rs.getString("name"));
+                    assertEquals("alice+legacy2@example.com", rs.getString("email"));
+                    assertEquals("USER", rs.getString("role"));
+                    assertNull(rs.getString("password_hash"), "Legacy user must not receive a shared password");
+
+                    assertTrue(rs.next());
+                    assertEquals("Bob Mixed", rs.getString("name"));
+                    assertEquals("bob@example.com", rs.getString("email"));
+                    assertEquals("USER", rs.getString("role"));
+                    assertNull(rs.getString("password_hash"));
+
+                    assertFalse(rs.next());
+                }
+
+                try (ResultSet rs = st.executeQuery("SELECT user_id, status, notes FROM " + schema + ".gaming_sessions ORDER BY id")) {
+                    assertTrue(rs.next());
+                    assertEquals(1L, rs.getLong("user_id"));
+                    assertEquals("ACTIVE", rs.getString("status"));
+                    assertEquals("Session of Alice Upper", rs.getString("notes"));
+
+                    assertTrue(rs.next());
+                    assertEquals(2L, rs.getLong("user_id"));
+                    assertEquals("PAUSED", rs.getString("status"));
+                    assertEquals("Session of Alice Lower", rs.getString("notes"));
+
+                    assertFalse(rs.next());
+                }
+            }
+        } finally {
+            try (Connection conn = dataSource.getConnection();
+                 Statement st = conn.createStatement()) {
+                st.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
             }
         }
     }

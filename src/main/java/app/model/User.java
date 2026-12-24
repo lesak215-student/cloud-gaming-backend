@@ -31,7 +31,7 @@ public class User {
     private SubscriptionTier subscriptionTier;
 
     @JsonIgnore
-    @Column(name = "password_hash", nullable = false)
+    @Column(name = "password_hash")
     private String passwordHash;
 
     @Enumerated(EnumType.STRING)
@@ -41,7 +41,7 @@ public class User {
     public User() {}
 
     public User(Long id, String name, String email, SubscriptionTier subscriptionTier) {
-        this(id, name, email, subscriptionTier, "", Role.USER);
+        this(id, name, email, subscriptionTier, null, Role.USER);
     }
 
     public User(Long id, String name, String email, SubscriptionTier subscriptionTier, String passwordHash, Role role) {

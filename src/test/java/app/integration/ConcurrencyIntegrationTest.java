@@ -39,8 +39,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 @SpringBootTest
 @AutoConfigureMockMvc
-@DisplayName("Multi-User Concurrency Integration Tests")
-class ConcurrencyIntegrationTest {
+@DisplayName("Multi-User Concurrency Integration Tests (PostgreSQL 18)")
+class ConcurrencyIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;

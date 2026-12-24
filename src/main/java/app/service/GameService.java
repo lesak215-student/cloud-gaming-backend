@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 
 @Service
 @Transactional
@@ -84,7 +85,9 @@ public class GameService {
 
     @Transactional(readOnly = true)
     public List<Game> getAll(String genreFilter, SubscriptionTier tierFilter, Boolean hasSlotsFilter) {
-        String cleanGenre = (genreFilter != null && !genreFilter.isBlank()) ? genreFilter.trim() : null;
+        String cleanGenre = (genreFilter != null && !genreFilter.isBlank())
+                ? genreFilter.trim().toLowerCase(Locale.ROOT)
+                : null;
         return gameRepository.findAllWithFilters(cleanGenre, tierFilter, hasSlotsFilter);
     }
 
