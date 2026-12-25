@@ -246,6 +246,7 @@ class DatabaseIntegrationTest extends AbstractPostgresIntegrationTest {
                  Statement st = conn.createStatement()) {
                 st.execute("INSERT INTO " + schema + ".users (name, email, subscription_tier) VALUES ('Alice Upper', 'Alice@example.com', 'BASIC')");
                 st.execute("INSERT INTO " + schema + ".users (name, email, subscription_tier) VALUES ('Alice Lower', 'alice@example.com', 'PREMIUM')");
+                st.execute("INSERT INTO " + schema + ".users (name, email, subscription_tier) VALUES ('Alice Legacy Preexisting', 'alice+legacy2@example.com', 'BASIC')");
                 st.execute("INSERT INTO " + schema + ".users (name, email, subscription_tier) VALUES ('Bob Mixed', '  Bob@Example.COM ', 'BASIC')");
                 st.execute("INSERT INTO " + schema + ".games (title, genre, required_tier, max_slots) VALUES ('CS2', 'Shooter', 'BASIC', 5)");
                 st.execute("INSERT INTO " + schema + ".gaming_sessions (user_id, game_id, started_at, resolution, status, notes) " +
@@ -275,9 +276,15 @@ class DatabaseIntegrationTest extends AbstractPostgresIntegrationTest {
 
                     assertTrue(rs.next());
                     assertEquals("Alice Lower", rs.getString("name"));
-                    assertEquals("alice+legacy2@example.com", rs.getString("email"));
+                    assertEquals("alice+legacy2_1@example.com", rs.getString("email"));
                     assertEquals("USER", rs.getString("role"));
                     assertNull(rs.getString("password_hash"), "Legacy user must not receive a shared password");
+
+                    assertTrue(rs.next());
+                    assertEquals("Alice Legacy Preexisting", rs.getString("name"));
+                    assertEquals("alice+legacy2@example.com", rs.getString("email"));
+                    assertEquals("USER", rs.getString("role"));
+                    assertNull(rs.getString("password_hash"));
 
                     assertTrue(rs.next());
                     assertEquals("Bob Mixed", rs.getString("name"));
