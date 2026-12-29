@@ -1,4 +1,6 @@
-# Лабораторная работа 4. Управление доступом (Spring Security, RBAC, PostgreSQL 18, Flyway)
+# Cloud Gaming Platform — Backend (Лабораторные работы 1–5)
+
+[![CI](https://github.com/lesak215-student/cloud-gaming-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lesak215-student/cloud-gaming-backend/actions/workflows/ci.yml)
 
 **ФИО:** Коробов Алексей Андреевич  
 **Группа:** Б9124-02.03.01мо  
@@ -9,6 +11,7 @@
 2. **Задание 2:** Миграция на Spring Boot, REST API, валидация и юнит-тесты без Spring-контекста.
 3. **Задание 3:** Персистентность в PostgreSQL 18, Spring Data JPA, Flyway-миграции, транзакции и устранение N+1.
 4. **Задание 4:** Аутентификация, регистрация, роли (`USER`, `ADMIN`), изоляция ресурсов и конкурентный доступ.
+5. **Задание 5:** Непрерывная интеграция (CI/CD) в GitHub Actions: компиляция, юнит- и интеграционные тесты на PostgreSQL 18 (Testcontainers), публикация отчётов и сборка исполняемого JAR-артефакта.
 
 ---
 
@@ -20,11 +23,91 @@
 * **Миграции БД:** Flyway (`flyway-core`, `flyway-database-postgresql`)
 * **Хеширование паролей:** BCrypt (`BCryptPasswordEncoder`)
 * **Тестирование:** JUnit 5, Spring Boot Test (`@SpringBootTest`, `MockMvc`), Spring Security Test, Testcontainers (`postgres:18-alpine`), In-Memory Proxy Repositories
+* **CI/CD:** GitHub Actions (`.github/workflows/ci.yml`), кеширование зависимостей Maven
 * **Сборщик:** Maven 3.9+
 
 ---
 
-## 2. Архитектура безопасности и матрица доступа
+## 2. Требования к окружению для запуска приложения
+
+Для запуска собранного приложения (JAR) необходимы:
+* **Java Runtime / JDK:** версия **21** или выше (`java -version`).
+* **PostgreSQL 18** (локально либо в контейнере через **Docker** + **Docker Compose** из [docker-compose.yml](docker-compose.yml)).
+* **Свободные порты:**
+  - `8080` — HTTP-порт приложения (переопределяется через `--server.port=<port>` или `SERVER_PORT`);
+  - `5433` — порт PostgreSQL 18 из `docker-compose.yml` (переопределяется через `SPRING_DATASOURCE_URL`).
+* **Переменные окружения:**
+  - `APP_ADMIN_PASSWORD` — **обязательна при первом запуске** на базе без администраторов (6–72 символа, задаёт пароль начального `ADMIN`; при повторных запусках, когда администратор уже создан в БД, не требуется);
+  - `APP_ADMIN_EMAIL` — email начального администратора (по умолчанию `admin@cloudgaming.local`);
+  - `APP_ADMIN_NAME` — имя начального администратора (по умолчанию `System Admin`);
+  - `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` — опционально, если используется внешняя БД вместо `docker-compose.yml` (по умолчанию `jdbc:postgresql://localhost:5433/cloud_gaming`, `cloud_gaming` / `cloud_gaming`).
+
+Для сборки из исходников и прогона интеграционных тестов дополнительно требуются **Maven 3.9+** и запущенный **Docker** (для Testcontainers `postgres:18-alpine`).
+
+---
+
+## 3. Порядок запуска приложения из собранного JAR-файла
+
+### Шаг 1. Получите исполняемый JAR-файл
+* **Из артефакта GitHub Actions (CI):** откройте последний успешный запуск workflow **CI** на вкладке **Actions** для ветки `main`, скачайте артефакт `cloud-gaming-platform-jar` и распакуйте `cloud-gaming-platform-1.0-SNAPSHOT.jar`.
+* **Либо соберите локально:**
+  ```bash
+  mvn clean package -DskipTests
+  ```
+  Исполняемый JAR-файл появится по пути `target/cloud-gaming-platform-1.0-SNAPSHOT.jar`.
+
+### Шаг 2. Запустите PostgreSQL 18
+```bash
+docker compose up -d
+```
+СУБД поднимется на порту `5433` (база `cloud_gaming`, пользователь и пароль `cloud_gaming`, данные сохраняются в volume `/var/lib/postgresql`).
+
+### Шаг 3. Запустите приложение из JAR-файла
+При первом запуске укажите пароль первого администратора через переменную окружения `APP_ADMIN_PASSWORD`:
+```bash
+APP_ADMIN_PASSWORD=AdminPass123! java -jar cloud-gaming-platform-1.0-SNAPSHOT.jar
+```
+(Если собирали локально, укажите путь `target/cloud-gaming-platform-1.0-SNAPSHOT.jar`.)
+
+При подключении к другой БД PostgreSQL 18 параметры можно переопределить через переменные окружения или аргументы командной строки:
+```bash
+APP_ADMIN_PASSWORD=AdminPass123! \
+SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/cloud_gaming \
+SPRING_DATASOURCE_USERNAME=cloud_gaming \
+SPRING_DATASOURCE_PASSWORD=cloud_gaming \
+java -jar cloud-gaming-platform-1.0-SNAPSHOT.jar --server.port=8080
+```
+При старте Flyway автоматически применит миграции `V1`, `V2`, `V3`, Hibernate проверит схему (`ddl-auto=validate`), а `AdminBootstrapInitializer` создаст начального администратора.
+
+### Шаг 4. Проверьте работу сервиса
+```bash
+curl http://localhost:8080/ping
+ADMIN_PASSWORD=AdminPass123! bash requests.sh
+```
+Для запуска напрямую из исходников через Maven также доступен вариант:
+```bash
+APP_ADMIN_PASSWORD=AdminPass123! mvn spring-boot:run
+```
+
+---
+
+## 4. CI/CD (GitHub Actions)
+
+Конфигурация пайплайна хранится в [`.github/workflows/ci.yml`](.github/workflows/ci.yml) и запускается автоматически:
+* при создании и обновлении любого **Pull Request** в ветку `main`;
+* при каждом **push** в ветку `main`.
+
+### Этапы пайплайна
+1. **Среда и кеширование:** чистый раннер `ubuntu-latest`, JDK 21 (`temurin`), автоматическое кеширование зависимостей Maven (`~/.m2/repository`).
+2. **Компиляция:** `mvn -B clean test-compile`.
+3. **Юнит-тесты (46 тестов без Spring-контекста):** `mvn -B test -Dtest='app.service.*Test'`.
+4. **Интеграционные тесты (16 тестов на PostgreSQL 18 через Testcontainers):** `mvn -B test -Dtest='app.integration.*Test'`. При каждом запуске поднимается чистый контейнер `postgres:18-alpine`, автоматически применяются Flyway-миграции; тесты очищают состояние перед каждым кейсом и не зависят от порядка выполнения.
+5. **Публикация и сохранение результатов тестов (`if: always()`):** сводка по всем тест-сьютам и упавшим тестам публикуется в **GitHub Actions Job Summary**, а полные Surefire-отчёты (`target/surefire-reports/**`) загружаются как артефакт `test-results` — в том числе при падении проверок.
+6. **Сборка и публикация исполняемого JAR (`if: success()`):** только после успешного прохождения компиляции и всех тестов выполняется `mvn -B package -DskipTests`, и собранный fat JAR загружается как артефакт `cloud-gaming-platform-jar`. При падении любой проверки CI завершается с ошибкой, и JAR-артефакт не публикуется.
+
+---
+
+## 5. Архитектура безопасности и матрица доступа
 
 Используется **stateless** конфигурация Spring Security (`SessionCreationPolicy.STATELESS`) с аутентификацией **HTTP Basic** (`Authorization: Basic ...`). Уникальный идентификатор для входа — `email` (нормализуется в нижний регистр `LOWER(TRIM(email))`, защищён от двоеточий/пробелов и ограничен уникальным индексом `uq_users_email_lower` в PostgreSQL).
 
@@ -47,77 +130,17 @@
 | `PUT /users/{id}` | `401` | Только имя и email своего профиля (`403` при попытке сменить `subscriptionTier`) | Полное редактирование |
 | `GET /admin/stats` | `401` | `403` | `200` (сводка платформы) |
 
-При отказе (`401 Unauthorized` / `403 Forbidden`) возвращается единый JSON `ErrorResponse`, а состояние базы данных остаётся полностью неизменным. Проверка прав выполняется на двух уровнях: `SecurityFilterChain` + `@PreAuthorize` на HTTP-слое и проверки владения/ролей внутри сервисов.
+При отказе (`401 Unauthorized` / `403 Forbidden`) возвращается единый JSON `ErrorResponse`, а состояние базы данных остаётся полностью неизменным.
 
 ---
 
-## 3. Миграции БД и сохранность ранее накопленных данных
+## 6. Миграции БД, многопоточность и тестирование
 
-Управление схемой выполняется исключительно через Flyway (`spring.jpa.hibernate.ddl-auto=validate`, `spring.jpa.open-in-view=false`):
-
-1. **`V1__create_tables.sql`** — создание таблиц `users`, `games`, `gaming_sessions` с внешними ключами и ограничениями уникальности.
-2. **`V2__add_notes_to_gaming_sessions.sql`** — добавление колонки `notes` в `gaming_sessions`.
-3. **`V3__add_auth_and_roles_to_users.sql`** — безопасная эволюция схемы под модель доступа с сохранением всех ранее накопленных данных:
-   - добавляет колонки `password_hash` (nullable) и `role` (`NOT NULL DEFAULT 'USER'`) в `users`;
-   - разрешает возможные коллизии регистра из V1 (например, если в старой БД одновременно существовали `Alice@example.com` и `alice@example.com`, более поздняя запись детерминированно переименовывается в `alice+legacy<id>@example.com`), после чего нормализует остальные адреса в `LOWER(TRIM(email))` и создаёт уникальный индекс `uq_users_email_lower`;
-   - **не назначает единый общий пароль** ранее созданным пользователям: у мигрированных аккаунтов `password_hash = NULL` и вход заблокирован (`UserPrincipal.isEnabled() == false` → `401`), что исключает несанкционированный доступ к чужим историческим данным;
-   - для активации мигрированной учётной записи администратор задаёт пользователю индивидуальный пароль через `PUT /users/{id}/password`, после чего пользователь входит под своими учётными данными и продолжает работу со всеми своими сохранёнными сессиями (а затем может сменить пароль самостоятельно через `PUT /auth/password`).
-
-### Начальная учётная запись администратора
-В миграциях и коде **нет фиксированных паролей**, а пароли **никогда не пишутся в логи**. Инициализация первого администратора выполняется компонентом `AdminBootstrapInitializer` при старте приложения (только если в БД ещё нет ни одного `ADMIN`):
-- задаётся через переменные окружения `APP_ADMIN_EMAIL` (по умолчанию `admin@cloudgaming.local`), `APP_ADMIN_NAME` (`System Admin`) и обязательный `APP_ADMIN_PASSWORD`;
-- если в БД нет администраторов и `APP_ADMIN_PASSWORD` не задан, приложение завершает запуск с явной ошибкой (`IllegalStateException`);
-- если указанный `APP_ADMIN_EMAIL` уже принадлежит существующему обычному пользователю (например, после миграции с предыдущей версии), этот пользователь автоматически повышается до `Role.ADMIN` с сохранением его данных и сессий;
-- при последующих перезапусках (когда в БД уже есть администратор) передавать `APP_ADMIN_PASSWORD` больше не требуется.
-
----
-
-## 4. Многопоточность, транзакции и N+1
-
-* **Конкурентная работа пользователей:**
-  - `SecurityContext` полностью stateless;
-  - пессимистические блокировки `PESSIMISTIC_WRITE` (`SELECT ... FOR UPDATE`) на `User`, `Game`, `GamingSession` и на записях `ADMIN` (`ORDER BY u.id ASC` для исключения deadlock при защите последнего администратора);
-  - уникальность `email` на уровне PostgreSQL (`UNIQUE` + `uq_users_email_lower`) с обработкой `DataIntegrityViolationException → 409 Conflict`.
-* **Атомарный откат (`scheduleMaintenance`):** обновление слотов игры и завершение всех активных/приостановленных сессий выполняются в единой транзакции с полным откатом при сбое.
-* **Отсутствие N+1:** все списки сессий (`GET /sessions`, `GET /sessions/detailed` для `ADMIN` и `USER`) используют `JOIN FETCH`, а фильтрация `GET /games?hasSlots=...` выполняется за 1 SQL-запрос (подтверждено подсчётом `PrepareStatementCount == 1` через Hibernate Statistics).
-
----
-
-## 5. Тестирование
-
-В проекте **62 теста**:
-* **46 юнит-тестов без запуска Spring-контекста** (~0.2 с): `AuthServiceTest`, `AdminStatsServiceTest`, `UserServiceTest`, `GameServiceTest`, `GamingSessionServiceTest`.
-* **16 интеграционных тестов на реальном PostgreSQL 18 (`@SpringBootTest` + Testcontainers `postgres:18-alpine`):**
-  - тесты полностью изолированы от основной БД `docker-compose` (H2 удалён из проекта);
-  - `DatabaseIntegrationTest` (5 тестов): связи/FK, защита целостности при удалении, откат транзакции при сбое, N+1 (`PrepareStatementCount == 1`), миграция старых данных `V1/V2 → V3` на PostgreSQL 18 с проверкой коллизии регистра (`Alice@example.com` + `alice@example.com`) и отсутствия общего пароля;
-  - `SecurityApiIntegrationTest` (7 тестов): реальные HTTP Basic запросы (`401`/`403` с проверкой неизменности БД, изоляция Alice/Bob, права `ADMIN`, защита последнего администратора, активация мигрированного пользователя через `PUT /users/{id}/password`, валидация длины полей и запрет `:`, сценарии `AdminBootstrapInitializer`);
-  - `ConcurrencyIntegrationTest` (4 теста): конкурентная регистрация одного email, гонка 10 пользователей за 2 слота игры, параллельные запуски сессий одного пользователя сверх лимита, параллельные запросы 6 пользователей без утечек контекста.
-
----
-
-## 6. Инструкция по запуску и проверке
-
-### Шаг 1. Запуск PostgreSQL 18 в Docker
-```bash
-docker compose up -d
-```
-БД поднимается на порту `5433` (данные сохраняются в volume `/var/lib/postgresql`).
-
-### Шаг 2. Запуск приложения
-При первом запуске укажите пароль для инициализации первого администратора:
-```bash
-APP_ADMIN_PASSWORD=AdminPass123! mvn spring-boot:run
-```
-Сервер доступен по адресу `http://localhost:8080`.
-
-### Шаг 3. Запуск тестов
-При запущенном Docker Testcontainers автоматически поднимет изолированный контейнер `postgres:18-alpine`:
-```bash
-mvn test
-```
-
-### Шаг 4. Прогон API-сценариев через `curl`
-```bash
-ADMIN_PASSWORD=AdminPass123! bash requests.sh
-```
-Скрипт проверяет все положительные и ошибочные сценарии от лица анонимного клиента, двух обычных пользователей (`Alice`, `Bob`) и `ADMIN` (`401`, `403` с проверкой неизменности данных, `400`, `404`, `409`, админский сброс пароля, техобслуживание и работу без N+1).
+* **Миграции Flyway (`V1`, `V2`, `V3`):**
+  - `V1__create_tables.sql` — таблицы `users`, `games`, `gaming_sessions`.
+  - `V2__add_notes_to_gaming_sessions.sql` — колонка `notes` в `gaming_sessions`.
+  - `V3__add_auth_and_roles_to_users.sql` — добавление `password_hash` (nullable, без единого общего пароля для старых пользователей) и `role` (`NOT NULL DEFAULT 'USER'`), разрешение возможных коллизий регистра (`Alice@example.com` vs `alice@example.com`) с защитой от длины `VARCHAR(255)`, нормализация email и уникальный индекс `uq_users_email_lower`. Мигрированный пользователь активируется администратором через `PUT /users/{id}/password`.
+* **Начальный администратор:** создаётся компонентом `AdminBootstrapInitializer` при старте (только если в БД нет ни одного `ADMIN`). Пароли не хранятся в коде/миграциях и никогда не пишутся в логи.
+* **Конкурентность, транзакции и N+1:** пессимистические блокировки `PESSIMISTIC_WRITE`, атомарный rollback в `scheduleMaintenance`, `JOIN FETCH` и проверка `PrepareStatementCount == 1` через Hibernate Statistics.
+* **Тесты (62 теста):**
+  - `mvn test` — запускает все 46 юнит-тестов без Spring-контекста и 16 интеграционных тестов на PostgreSQL 18 (Testcontainers).
