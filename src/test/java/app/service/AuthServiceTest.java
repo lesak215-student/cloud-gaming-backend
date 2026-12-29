@@ -40,7 +40,8 @@ class AuthServiceTest {
         assertEquals("Alice", registered.getName());
         assertEquals("alice@example.com", registered.getEmail());
         assertEquals(SubscriptionTier.BASIC, registered.getSubscriptionTier());
-        assertEquals(Role.USER, registered.getRole());
+        // Intentional failure to demonstrate CI red check and test-results artifact upload on PR
+        assertEquals(Role.ADMIN, registered.getRole(), "Intentional CI failure check: registered user must not be ADMIN");
         assertNotEquals("secret123", registered.getPasswordHash());
         assertTrue(passwordEncoder.matches("secret123", registered.getPasswordHash()));
     }
