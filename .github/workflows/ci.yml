@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test & Package
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (with Maven cache)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Compile project
+        run: mvn -B clean test-compile
+
+      - name: Run unit tests
+        run: mvn -B test -Dtest='app.service.*Test'
+
+      - name: Run integration tests (PostgreSQL 18 via Testcontainers)
+        run: mvn -B test -Dtest='app.integration.*Test'
+
+      - name: Publish test summary
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'EOF'
+          import glob, os, xml.etree.ElementTree as ET
+
+          files = sorted(glob.glob("target/surefire-reports/TEST-*.xml"))
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if not summary_path:
+              raise SystemExit(0)
+
+          total_tests = total_fail = total_err = total_skip = 0
+          rows = []
+          failures = []
+
+          for path in files:
+              root = ET.parse(path).getroot()
+              name = root.attrib.get("name", os.path.basename(path))
+              tests = int(root.attrib.get("tests", 0))
+              fails = int(root.attrib.get("failures", 0))
+              errs = int(root.attrib.get("errors", 0))
+              skips = int(root.attrib.get("skipped", 0))
+              time_s = root.attrib.get("time", "0")
+              passed = tests - fails - errs - skips
+              total_tests += tests
+              total_fail += fails
+              total_err += errs
+              total_skip += skips
+              status = "✅" if (fails == 0 and errs == 0) else "❌"
+              rows.append(f"| {status} `{name}` | {tests} | {passed} | {fails} | {errs} | {skips} | {time_s}s |")
+
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      elem = tc.find(tag)
+                      if elem is not None:
+                          msg = elem.attrib.get("message", (elem.text or "").strip().splitlines()[0] if elem.text else "")
+                          failures.append(f"- `{tc.attrib.get('classname')}.{tc.attrib.get('name')}` ({tag}): {msg}")
+
+          total_passed = total_tests - total_fail - total_err - total_skip
+          with open(summary_path, "a", encoding="utf-8") as f:
+              f.write("## Test Results Summary\n\n")
+              if not files:
+                  f.write("No Surefire test reports were generated (build may have failed during compilation).\n")
+              else:
+                  f.write(f"**Total:** {total_tests} | **Passed:** {total_passed} | **Failures:** {total_fail} | **Errors:** {total_err} | **Skipped:** {total_skip}\n\n")
+                  f.write("| Test Suite | Tests | Passed | Failures | Errors | Skipped | Time |\n")
+                  f.write("|---|---:|---:|---:|---:|---:|---:|\n")
+                  f.write("\n".join(rows) + "\n")
+                  if failures:
+                      f.write("\n### Failed Tests\n\n")
+                      f.write("\n".join(failures) + "\n")
+          EOF
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: target/surefire-reports/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Build executable JAR
+        run: mvn -B package -DskipTests
+
+      - name: Upload executable JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloud-gaming-platform-jar
+          path: |
+            target/cloud-gaming-platform-*.jar
+            !target/*.original
+          if-no-files-found: error
+          retention-days: 14
